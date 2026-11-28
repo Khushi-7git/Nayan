@@ -1,0 +1,192 @@
+{
+  "version": 1,
+  "note": "Edit ONLY this manifest file when swapping in real photos under public/demo/.",
+  "items": [
+    {
+      "id": "note-500",
+      "image": "/demo/note-500.svg",
+      "title": {
+        "en": "₹500 Rupee Note",
+        "hi": "₹500 का नोट",
+        "mr": "₹500 ची नोट"
+      },
+      "questionPhrases": {
+        "en": [
+          "What note is this?",
+          "Read this 500 rupee note"
+        ],
+        "hi": [
+          "यह कौन सा नोट है?",
+          "पाँच सौ का नोट पढ़ो"
+        ],
+        "mr": [
+          "ही कोणती नोट आहे?",
+          "पाचशेची नोट वाचून दाखव"
+        ]
+      },
+      "result": {
+        "category": "currency",
+        "fields": {
+          "denomination": 500
+        },
+        "confidence": 0.96,
+        "needs_reframe": false
+      },
+      "spokenText": {
+        "en": "This is a five hundred rupee note.",
+        "hi": "यह पाँच सौ रुपये का नोट है।",
+        "mr": "ही पाचशे रुपयांची नोट आहे."
+      }
+    },
+    {
+      "id": "note-100",
+      "image": "/demo/note-100.svg",
+      "title": {
+        "en": "₹100 Rupee Note",
+        "hi": "₹100 का नोट",
+        "mr": "₹100 ची नोट"
+      },
+      "questionPhrases": {
+        "en": [
+          "How much is this note?",
+          "Read this 100 rupee note"
+        ],
+        "hi": [
+          "यह कितने रुपये का नोट है?",
+          "सौ का नोट पढ़ो"
+        ],
+        "mr": [
+          "ही कितीची नोट आहे?",
+          "शंभरची नोट वाच"
+        ]
+      },
+      "result": {
+        "category": "currency",
+        "fields": {
+          "denomination": 100
+        },
+        "confidence": 0.95,
+        "needs_reframe": false
+      },
+      "spokenText": {
+        "en": "This is a one hundred rupee note.",
+        "hi": "यह एक सौ रुपये का नोट है।",
+        "mr": "ही शंभर रुपयांची नोट आहे."
+      }
+    },
+    {
+      "id": "medicine-valid",
+      "image": "/demo/medicine-valid.svg",
+      "title": {
+        "en": "Medicine Strip (Valid)",
+        "hi": "दवा की पट्टी (वैध)",
+        "mr": "औषधाचे पाकीट (वैध)"
+      },
+      "questionPhrases": {
+        "en": [
+          "Read this medicine strip",
+          "What medicine is this and is it valid?"
+        ],
+        "hi": [
+          "यह दवा की पट्टी पढ़ो",
+          "इस दवा की एक्सपायरी कब है?"
+        ],
+        "mr": [
+          "हे औषधाचे पाकीट वाचून दाखव",
+          "या औषधाची मुदत कधी आहे?"
+        ]
+      },
+      "result": {
+        "category": "medicine",
+        "fields": {
+          "name": "Dolo 650 mg",
+          "expiry_raw": "EXP 08/2028",
+          "mrp": 35
+        },
+        "confidence": 0.94,
+        "needs_reframe": false
+      },
+      "spokenText": {
+        "en": "This appears to be Dolo six hundred fifty milligrams, and expiry is August two thousand twenty eight. Please confirm with a pharmacist or someone nearby before using it. Should I read more?",
+        "hi": "यह Dolo छह सौ पचास मिलीग्राम लगती है, और इसकी एक्सपायरी अगस्त दो हज़ार अट्ठाईस तक है। इस्तेमाल करने से पहले किसी फार्मासिस्ट या पास के व्यक्ति से पक्का कर लें। क्या मैं और पढ़ूँ?",
+        "mr": "हे Dolo सहाशे पन्नास मिलीग्रॅम वाटते, आणि याची मुदत ऑगस्ट दोन हजार अठ्ठावीस पर्यंत आहे. वापरण्यापूर्वी कृपया फार्मसिस्ट किंवा जवळच्या व्यक्तीकडून खात्री करून घ्या. मी अजून वाचू का?"
+      }
+    },
+    {
+      "id": "medicine-expired",
+      "image": "/demo/medicine-expired.svg",
+      "title": {
+        "en": "Medicine Strip (Expired)",
+        "hi": "दवा की पट्टी (एक्सपायर्ड)",
+        "mr": "औषधाचे पाकीट (मुदत संपलेली)"
+      },
+      "questionPhrases": {
+        "en": [
+          "Check this expired medicine",
+          "Has this Crocin tablet expired?"
+        ],
+        "hi": [
+          "इस दूसरी दवा की एक्सपायरी देखो",
+          "क्या यह दवा एक्सपायर हो चुकी है?"
+        ],
+        "mr": [
+          "या औषधाची मुदत संपली आहे का?",
+          "क्रोसिन औषध तपासा"
+        ]
+      },
+      "result": {
+        "category": "medicine",
+        "fields": {
+          "name": "Crocin Advance",
+          "expiry_raw": "EXP 01/2024",
+          "mrp": 25
+        },
+        "confidence": 0.93,
+        "needs_reframe": false
+      },
+      "spokenText": {
+        "en": "This appears to be Crocin Advance, and it expired in January two thousand twenty four. Please confirm with a pharmacist or someone nearby before using it. Should I read more?",
+        "hi": "यह Crocin Advance लगती है, और इसकी एक्सपायरी जनवरी दो हज़ार चौबीस में निकल चुकी है। इस्तेमाल करने से पहले किसी फार्मासिस्ट या पास के व्यक्ति से पक्का कर लें। क्या मैं और पढ़ूँ?",
+        "mr": "हे Crocin Advance वाटते, आणि याची मुदत जानेवारी दोन हजार चोवीस मध्ये संपली आहे. वापरण्यापूर्वी कृपया फार्मसिस्ट किंवा जवळच्या व्यक्तीकडून खात्री करून घ्या. मी अजून वाचू का?"
+      }
+    },
+    {
+      "id": "food-label",
+      "image": "/demo/food-label.svg",
+      "title": {
+        "en": "Packaged Food Label",
+        "hi": "खाने का पैकेट",
+        "mr": "खाद्यपदार्थाचे पॅकेट"
+      },
+      "questionPhrases": {
+        "en": [
+          "Read this food label",
+          "What snack is this and what is best before?"
+        ],
+        "hi": [
+          "खाने का पैकेट पढ़कर बताओ",
+          "यह कौन सा बिस्कुट है?"
+        ],
+        "mr": [
+          "हे खाण्याचे पॅकेट वाचून दाखव",
+          "हा कोणता बिस्किट पुडा आहे?"
+        ]
+      },
+      "result": {
+        "category": "food_label",
+        "fields": {
+          "name": "Parle G Gold",
+          "expiry_raw": "BEST BEFORE 11/2027",
+          "mrp": 10
+        },
+        "confidence": 0.92,
+        "needs_reframe": false
+      },
+      "spokenText": {
+        "en": "This is Parle G Gold, and expiry is November two thousand twenty seven. Should I read more?",
+        "hi": "यह Parle G Gold है, और इसकी एक्सपायरी नवंबर दो हज़ार सत्ताईस तक है। क्या मैं और पढ़ूँ?",
+        "mr": "हे Parle G Gold आहे, आणि याची मुदत नोव्हेंबर दोन हजार सत्तावीस पर्यंत आहे. मी अजून वाचू का?"
+      }
+    }
+  ]
+}

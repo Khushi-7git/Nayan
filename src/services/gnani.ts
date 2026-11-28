@@ -49,37 +49,73 @@ export class GnaniError extends Error {
   }
 }
 
+export type GnaniQueuePriority = 'hazard' | 'normal' | 'low';
+
 interface QueueItem<T> {
   task: () => Promise<T>;
   resolve: (value: T) => void;
   reject: (reason?: any) => void;
-  isHazard?: boolean;
+  priority: number;
+}
+
+function resolvePriorityLevel(
+  optionsOrHazard: boolean | { isHazard?: boolean; priority?: GnaniQueuePriority }
+): number {
+  if (typeof optionsOrHazard === 'boolean') {
+    return optionsOrHazard ? 2 : 1;
+  }
+  if (optionsOrHazard?.priority === 'hazard' || optionsOrHazard?.isHazard) {
+    return 2;
+  }
+  if (optionsOrHazard?.priority === 'low') {
+    return 0;
+  }
+  return 1;
 }
 
 /**
  * Global serial queue (mutex) ensuring at most ONE Gnani API call is in-flight at a time.
- * Supports priority jump for hazard speech and cancellation of pending tasks.
+ * Supports priority ordering (hazard > normal > low), cancels stale low-priority items,
+ * and allows full cancellation of pending tasks.
  */
 export class GnaniSerialQueue {
   private pending: QueueItem<any>[] = [];
   private isProcessing = false;
 
-  enqueue<T>(task: () => Promise<T>, isHazard = false): Promise<T> {
+  enqueue<T>(
+    task: () => Promise<T>,
+    optionsOrHazard: boolean | { isHazard?: boolean; priority?: GnaniQueuePriority } = false
+  ): Promise<T> {
+    const priority = resolvePriorityLevel(optionsOrHazard);
+
     return new Promise<T>((resolve, reject) => {
-      const item: QueueItem<T> = { task, resolve, reject, isHazard };
-      if (isHazard) {
-        // Hazard jumps ahead of other pending non-hazard items
-        const firstNonHazardIndex = this.pending.findIndex((p) => !p.isHazard);
-        if (firstNonHazardIndex >= 0) {
-          this.pending.splice(firstNonHazardIndex, 0, item);
-        } else {
-          this.pending.push(item);
-        }
+      // Never let low-priority guidance pile up or block higher-priority requests
+      this.dropPendingLowPriority(
+        priority > 0 ? 'Superseded by higher-priority request' : 'Superseded by newer guidance'
+      );
+
+      const item: QueueItem<T> = { task, resolve, reject, priority };
+      const insertIndex = this.pending.findIndex((p) => p.priority < priority);
+      if (insertIndex >= 0) {
+        this.pending.splice(insertIndex, 0, item);
       } else {
         this.pending.push(item);
       }
       this.processNext();
     });
+  }
+
+  private dropPendingLowPriority(reason: string): void {
+    if (this.pending.length === 0) return;
+    const kept: QueueItem<any>[] = [];
+    for (const item of this.pending) {
+      if (item.priority === 0) {
+        item.reject(new Error(`Cancelled: ${reason}`));
+      } else {
+        kept.push(item);
+      }
+    }
+    this.pending = kept;
   }
 
   clearPending(): void {
@@ -364,9 +400,14 @@ function isTransientTtsError(err: unknown): boolean {
  */
 export async function synthesizeSpeech(
   text: string,
-  options?: { activeKey?: string; isHazard?: boolean }
+  options?: { activeKey?: string; isHazard?: boolean; isLowPriority?: boolean }
 ): Promise<Blob> {
   const isHazard = options?.isHazard || false;
+  const priority: GnaniQueuePriority = isHazard
+    ? 'hazard'
+    : options?.isLowPriority
+    ? 'low'
+    : 'normal';
   return gnaniQueue.enqueue(async () => {
     const apiKey = options?.activeKey || getActiveManualGnaniKey();
     const controller = new AbortController();
@@ -491,7 +532,7 @@ export async function synthesizeSpeech(
       clearTimeout(timeoutId);
       activeTtsControllers.delete(controller);
     }
-  }, isHazard);
+  }, { isHazard, priority });
 }
 
 async function synthesizeViaProxy(

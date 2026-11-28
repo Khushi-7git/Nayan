@@ -11,19 +11,41 @@ import {
   LanguageCode,
   detectTextLanguage,
 } from './state/machine';
-import { AudioCaptureService } from './audio/capture';
+import {
+  AudioCaptureService,
+  hasBrowserSpeechRecognition,
+  startBrowserSpeechRecognitionOnce,
+} from './audio/capture';
 import { AudioPlayerService } from './audio/player';
 import {
   VisionTracker,
+  assessVideoFrameQuality,
+  captureStill,
   captureVideoThumbnail,
   encodeVideoFrameBase64,
   getFallbackFrameBase64,
+  isSimulatedVideoStream,
 } from './vision/frames';
-import { acquireRearCameraStream } from './vision/camera';
+import { guidedCapture } from './vision/guidedCapture';
+import { acquireRearCameraStreamWithStatus } from './vision/camera';
 import { VisualFrameMemory } from './vision/memory';
 import { bytesToBase64 } from './audio/wav';
-import { Eye, Send, Activity, ChevronDown, ChevronUp, Play } from 'lucide-react';
-import { narrateScene, answerQuestion, ConversationTurn } from './services/gemini';
+import { Eye, Send, Activity, ChevronDown, ChevronUp, Play, Upload, Mic } from 'lucide-react';
+import {
+  narrateScene,
+  answerQuestion,
+  readPrintedItem,
+  GeminiError,
+  ConversationTurn,
+} from './services/gemini';
+import {
+  detectReadIntent,
+  detectReadFollowUp,
+  validateReadResult,
+  formatReadSpeech,
+  formatReadFollowUpSpeech,
+  type ValidatedReadResult,
+} from './services/readFlow';
 import { transcribeAudio, GnaniError } from './services/gnani';
 import { isEchoOfAssistantSpeech, sanitizeForTTS } from './services/sanitize';
 import { Orb } from './components/Orb';
@@ -40,6 +62,27 @@ import {
   parseHealthResponse,
   type HealthKeyStatus,
 } from './services/keyStatus';
+import {
+  DEMO_BADGE_COPY,
+  DEMO_UNMATCHED_HINT,
+  DEMO_WELCOME_COPY,
+  isDemoModeEnabled,
+  loadDemoManifest,
+  matchDemoSampleByQuestion,
+  parseDemoQueryFlag,
+  runDemoSamplePipeline,
+  type DemoSampleItem,
+} from './demo/demoMode';
+import {
+  getCameraFallbackNotice,
+  getGeminiFallbackNotice,
+  getMicFallbackNotice,
+  getOfflineNotice,
+  getSuggestedQuestions,
+  validateClientImageFile,
+  type CameraUnavailableReason,
+  type MicUnavailableReason,
+} from './services/resilience';
 
 const GREETING_EN =
   "Hi, I'm Drishti. Ask me anything anytime, and keep using your cane carefully.";
@@ -75,8 +118,28 @@ export default function App() {
   const [keysRevision, setKeysRevision] = useState(0);
   const [keyStatus, setKeyStatus] = useState<HealthKeyStatus>(INITIAL_KEY_STATUS);
   const [showManualKeys, setShowManualKeys] = useState(false);
-  // TODO: Wire full scripted keyless demo mode in a later task
-  const [demoPlaceholderActive, setDemoPlaceholderActive] = useState(false);
+
+  // Demo Mode & Fallback Resilience States
+  const [userSelectedDemo, setUserSelectedDemo] = useState<boolean>(() =>
+    typeof window !== 'undefined' ? parseDemoQueryFlag(window.location.search) : false
+  );
+  const [isOffline, setIsOffline] = useState<boolean>(() =>
+    typeof navigator !== 'undefined' ? navigator.onLine === false : false
+  );
+  const [demoSamples, setDemoSamples] = useState<DemoSampleItem[]>([]);
+  const [activeDemoSample, setActiveDemoSample] = useState<DemoSampleItem | null>(null);
+  const [cameraUnavailableReason, setCameraUnavailableReason] =
+    useState<CameraUnavailableReason | null>(null);
+  const [micUnavailableReason, setMicUnavailableReason] = useState<MicUnavailableReason | null>(
+    null
+  );
+  const [uploadedPhoto, setUploadedPhoto] = useState<{
+    previewUrl: string;
+    base64: string;
+    fileName: string;
+  } | null>(null);
+  const [offerDemoMode, setOfferDemoMode] = useState(false);
+  const [activeKeylessBanner, setActiveKeylessBanner] = useState(false);
 
   const isDeployed = getBrowserDeployedFlag(serverRuntime);
   const manualGeminiSet = isDeployed && Boolean(getStoredGeminiKey());
@@ -93,6 +156,23 @@ export default function App() {
   effectiveKeysRef.current = effectiveKeys;
   const healthCheckPromiseRef = useRef<Promise<void> | null>(null);
 
+  const demoStatus = isDemoModeEnabled({
+    search: typeof window !== 'undefined' ? window.location.search : '',
+    keyStatusLoaded: keyStatus.loaded,
+    hasGeminiKey: effectiveKeys.hasGemini,
+    isOffline,
+    userSelectedDemo,
+  });
+  const isDemoMode = demoStatus.enabled;
+  const isDemoModeRef = useRef(isDemoMode);
+  isDemoModeRef.current = isDemoMode;
+  const demoSamplesRef = useRef<DemoSampleItem[]>(demoSamples);
+  demoSamplesRef.current = demoSamples;
+  const activeDemoSampleRef = useRef<DemoSampleItem | null>(activeDemoSample);
+  activeDemoSampleRef.current = activeDemoSample;
+  const browserSpeechRecStopRef = useRef<(() => void) | null>(null);
+  const photoUploadInputRef = useRef<HTMLInputElement | null>(null);
+
   // References to long-lived services and objects
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const orbRef = useRef<HTMLDivElement | null>(null);
@@ -107,6 +187,8 @@ export default function App() {
   const geminiAbortRef = useRef<AbortController | null>(null);
   // Conversation history for context (last 6 turns, shared across scene & Q&A)
   const conversationHistoryRef = useRef<ConversationTurn[]>([]);
+  // Last structured Read result in memory for capture-free follow-ups
+  const lastReadResultRef = useRef<ValidatedReadResult | null>(null);
   // Cached valid camera frame and pre-captured question snapshot from speech onset
   const lastValidFrameBase64Ref = useRef<string>('');
   const preCapturedFrameRef = useRef<{ base64: string; thumb: Uint8Array | null } | null>(null);
@@ -170,6 +252,7 @@ export default function App() {
     audioPlayerRef.current = player;
 
     return () => {
+      browserSpeechRecStopRef.current?.();
       player.stopAll();
       audioCaptureRef.current?.stop();
       geminiAbortRef.current?.abort();
@@ -181,11 +264,12 @@ export default function App() {
     };
   }, []);
 
-  // Keep AudioPlayerService in sync with Gnani key availability
+  // Keep AudioPlayerService in sync with Gnani key availability and Demo Mode
+  // In Demo Mode, never call /api/gnani/tts — always use browser speechSynthesis fallback + captions
   useEffect(() => {
-    if (!keyStatus.loaded) return;
-    audioPlayerRef.current?.setGnaniAvailable(effectiveKeys.hasGnani);
-  }, [keyStatus.loaded, effectiveKeys.hasGnani]);
+    if (!keyStatus.loaded && !isDemoMode) return;
+    audioPlayerRef.current?.setGnaniAvailable(effectiveKeys.hasGnani && !isDemoMode);
+  }, [keyStatus.loaded, effectiveKeys.hasGnani, isDemoMode]);
 
   // Request Wake Lock to prevent screen sleep
   const requestWakeLock = async () => {
@@ -219,6 +303,8 @@ export default function App() {
   const executeSceneNarration = useCallback(async () => {
     const current = assistantRef.current;
     if (
+      isDemoModeRef.current ||
+      (typeof navigator !== 'undefined' && navigator.onLine === false) ||
       !effectiveKeysRef.current.hasGemini ||
       current.state !== 'OBSERVING' ||
       current.isQuiet ||
@@ -315,12 +401,12 @@ export default function App() {
   }, []);
 
   // Vision Loop: Every 450ms record distinct keyframes and trigger proactive narration while OBSERVING
-  // Skips 450ms scene polling completely when Gemini key is missing.
+  // Skips 450ms scene polling completely when Gemini key is missing, offline, or in Demo Mode.
   useEffect(() => {
     if (!hasStarted) return;
 
     recordVisualMemoryTick();
-    if (!effectiveKeys.hasGemini) {
+    if (!effectiveKeys.hasGemini || isDemoMode || isOffline) {
       return;
     }
 
@@ -340,6 +426,8 @@ export default function App() {
   }, [
     hasStarted,
     effectiveKeys.hasGemini,
+    isDemoMode,
+    isOffline,
     assistant.state,
     assistant.isQuiet,
     executeSceneNarration,
@@ -370,6 +458,403 @@ export default function App() {
   }, []);
 
   /**
+   * Handles the "Read this" flow and follow-ups from memory while pausing proactive narration
+   * and holding VisionTracker for the entire flow. Returns true if handled.
+   */
+  const tryHandleReadFlow = useCallback(
+    async (
+      transcript: string,
+      lang: LanguageCode,
+      currentToken: number,
+      preThumb: Uint8Array | null
+    ): Promise<boolean> => {
+      const cleanTranscript = transcript.trim();
+      if (!cleanTranscript) return false;
+
+      const followUp = detectReadFollowUp(
+        cleanTranscript,
+        Boolean(lastReadResultRef.current)
+      );
+      const isFreshRead = !followUp.isFollowUp && detectReadIntent(cleanTranscript, lang);
+      if (!followUp.isFollowUp && !isFreshRead) {
+        return false;
+      }
+
+      // Hold VisionTracker & pause proactive narration for the entire read flow
+      visionTrackerRef.current.markProcessing(true);
+      let ackThumb = preThumb;
+
+      try {
+        if (followUp.isFollowUp && lastReadResultRef.current) {
+          const replyText = formatReadFollowUpSpeech(
+            lastReadResultRef.current,
+            followUp.topic,
+            lang
+          );
+          conversationHistoryRef.current = [
+            ...conversationHistoryRef.current.slice(-5),
+            { role: 'user', text: cleanTranscript },
+            { role: 'assistant', text: replyText },
+          ];
+          lastSpokenPhraseRef.current = replyText;
+          setAssistant((prev) => ({
+            ...prev,
+            language: lang,
+            lastTranscript: cleanTranscript,
+            lastSpokenText: replyText,
+          }));
+          await audioPlayerRef.current?.speak(replyText, {
+            lang,
+            requestToken: currentToken,
+            skipSanitize: true,
+          });
+          return true;
+        }
+
+        // Keyless behaviour: never call /api/gemini/read when Gemini key is missing
+        if (!effectiveKeysRef.current.hasGemini) {
+          setActiveKeylessBanner(true);
+          const keylessReadMsg = pickLang(lang, {
+            en: 'Live AI vision key is not set, so I cannot read printed text right now. Demo mode is available.',
+            hi: 'लाइव एआई विज़न कुंजी सेट नहीं है, इसलिए मैं अभी लिखा हुआ नहीं पढ़ सकती। डेमो मोड उपलब्ध है।',
+            mr: 'लाइव्ह एआय व्हिजन की सेट केलेली नाही, त्यामुळे मी आत्ता मजकूर वाचू शकत नाही. डेमो मोड उपलब्ध आहे.',
+          });
+          lastSpokenPhraseRef.current = keylessReadMsg;
+          setAssistant((prev) => ({
+            ...prev,
+            language: lang,
+            lastTranscript: cleanTranscript,
+            lastSpokenText: keylessReadMsg,
+          }));
+          await audioPlayerRef.current?.speak(keylessReadMsg, {
+            lang,
+            requestToken: currentToken,
+            skipSanitize: true,
+          });
+          return true;
+        }
+
+        const isSimulated = isSimulatedVideoStream(videoRef.current);
+        const runGuidedStillCapture = async (initialReframeHint?: string) =>
+          await guidedCapture({
+            lang,
+            isSimulated,
+            sampleAssessment: () =>
+              videoRef.current ? assessVideoFrameQuality(videoRef.current) : null,
+            captureStillFrame: () =>
+              (videoRef.current ? captureStill(videoRef.current) : null) ||
+              getFallbackFrameBase64(),
+            speakGuidance: async (guidanceText) => {
+              if (assistantRef.current.requestToken !== currentToken) return;
+              lastSpokenPhraseRef.current = guidanceText;
+              await audioPlayerRef.current?.speak(guidanceText, {
+                lang,
+                requestToken: currentToken,
+                skipSanitize: true,
+                isLowPriority: true,
+              });
+              if (assistantRef.current.requestToken === currentToken) {
+                setAssistant((prev) => transitionState(prev, { type: 'THINKING_START' }));
+              }
+            },
+            isCancelled: () => assistantRef.current.requestToken !== currentToken,
+            initialReframeHint,
+          });
+
+        let captureOutcome = await runGuidedStillCapture();
+        if (
+          captureOutcome.cancelled ||
+          assistantRef.current.requestToken !== currentToken
+        ) {
+          return true;
+        }
+
+        let stillBase64 = captureOutcome.imageBase64 || getFallbackFrameBase64();
+        if (videoRef.current) {
+          ackThumb = captureVideoThumbnail(videoRef.current) || ackThumb;
+        }
+
+        geminiAbortRef.current?.abort();
+        let abortController = new AbortController();
+        geminiAbortRef.current = abortController;
+
+        let rawResponse = await readPrintedItem(
+          stillBase64,
+          lang,
+          abortController.signal,
+          { lowConfidence: captureOutcome.lowConfidenceCapture }
+        );
+        if (assistantRef.current.requestToken !== currentToken) {
+          return true;
+        }
+
+        // If the server returns needs_reframe on a real camera stream, reuse guidance once with reframe_hint
+        if (rawResponse.needs_reframe && !isSimulated) {
+          captureOutcome = await runGuidedStillCapture(rawResponse.reframe_hint);
+          if (
+            captureOutcome.cancelled ||
+            assistantRef.current.requestToken !== currentToken
+          ) {
+            return true;
+          }
+          stillBase64 = captureOutcome.imageBase64 || stillBase64;
+          if (videoRef.current) {
+            ackThumb = captureVideoThumbnail(videoRef.current) || ackThumb;
+          }
+          abortController = new AbortController();
+          geminiAbortRef.current = abortController;
+          rawResponse = await readPrintedItem(
+            stillBase64,
+            lang,
+            abortController.signal,
+            { lowConfidence: captureOutcome.lowConfidenceCapture }
+          );
+          if (assistantRef.current.requestToken !== currentToken) {
+            return true;
+          }
+        }
+
+        const validated = validateReadResult(rawResponse, new Date());
+        lastReadResultRef.current = validated;
+
+        const formatted = formatReadSpeech(validated, lang);
+        conversationHistoryRef.current = [
+          ...conversationHistoryRef.current.slice(-5),
+          { role: 'user', text: cleanTranscript },
+          { role: 'assistant', text: formatted.text },
+        ];
+
+        lastSpokenPhraseRef.current = formatted.text;
+        setAssistant((prev) => ({
+          ...prev,
+          language: lang,
+          lastTranscript: cleanTranscript,
+          lastSpokenText: formatted.text,
+        }));
+
+        await audioPlayerRef.current?.speak(formatted.text, {
+          lang,
+          requestToken: currentToken,
+          skipSanitize: true,
+        });
+        return true;
+      } catch (err: any) {
+        if (assistantRef.current.requestToken !== currentToken) {
+          return true;
+        }
+        if (err?.name !== 'AbortError') {
+          console.error('Read flow error:', err instanceof Error ? err.message : 'Error');
+          const status = err instanceof GeminiError ? err.status : undefined;
+          const code = err instanceof GeminiError ? err.code : undefined;
+          const retryText = getGeminiFallbackNotice({ status, code }, lang);
+          setOfferDemoMode(true);
+          setErrorMessage(retryText);
+          lastSpokenPhraseRef.current = retryText;
+          setAssistant((prev) => ({
+            ...prev,
+            language: lang,
+            lastSpokenText: retryText,
+          }));
+          await audioPlayerRef.current?.speak(retryText, {
+            lang,
+            requestToken: currentToken,
+            skipSanitize: true,
+          });
+        }
+        return true;
+      } finally {
+        visionTrackerRef.current.markProcessing(false);
+        if (assistantRef.current.requestToken === currentToken) {
+          visionTrackerRef.current.markSceneAcknowledged(ackThumb, 2500);
+        }
+      }
+    },
+    []
+  );
+
+  /**
+   * Executes a Demo Mode sample through the exact same validation, expiry parsing,
+   * confidence gating, speech formatting, and browser speech synthesis pipeline.
+   * Never calls /api/gemini/* or /api/gnani/*.
+   */
+  const runDemoSample = useCallback(
+    async (sample: DemoSampleItem, questionLabel?: string, langOverride?: LanguageCode) => {
+      const lang = langOverride || assistantRef.current.language;
+      setErrorMessage(null);
+      setOfferDemoMode(false);
+      setInterimTranscript('');
+      setUploadedPhoto(null);
+      setActiveDemoSample(sample);
+      activeDemoSampleRef.current = sample;
+
+      audioPlayerRef.current?.unlockAudio();
+      audioCaptureRef.current?.cancelCurrentSpeech();
+      audioPlayerRef.current?.stopAll();
+      audioPlayerRef.current?.setGnaniAvailable(false);
+      geminiAbortRef.current?.abort();
+
+      const promptLabel =
+        questionLabel || sample.questionPhrases[lang]?.[0] || sample.title[lang] || sample.title.en;
+      const nextThinkingState: AssistantState = {
+        ...transitionState(assistantRef.current, { type: 'BARGE_IN_OR_TAP' }),
+        state: 'THINKING',
+        language: lang,
+        lastTranscript: promptLabel,
+      };
+      const currentToken = nextThinkingState.requestToken;
+      assistantRef.current = nextThinkingState;
+      setAssistant(nextThinkingState);
+
+      const { validated, speech } = runDemoSamplePipeline(sample, lang, new Date());
+      lastReadResultRef.current = validated;
+
+      conversationHistoryRef.current = [
+        ...conversationHistoryRef.current.slice(-5),
+        { role: 'user', text: promptLabel },
+        { role: 'assistant', text: speech },
+      ];
+      lastSpokenPhraseRef.current = speech;
+
+      if (assistantRef.current.requestToken !== currentToken) return;
+
+      setAssistant((prev) => ({
+        ...prev,
+        language: lang,
+        lastTranscript: promptLabel,
+        lastSpokenText: speech,
+      }));
+
+      await audioPlayerRef.current?.speak(speech, {
+        lang,
+        requestToken: currentToken,
+        skipSanitize: true,
+      });
+    },
+    []
+  );
+
+  /**
+   * Routes typed/spoken queries while Demo Mode is active without touching /api/gemini or /api/gnani.
+   */
+  const handleDemoQuestion = useCallback(
+    async (query: string, lang: LanguageCode, currentToken: number) => {
+      const cleanQuery = query.trim();
+      audioPlayerRef.current?.setGnaniAvailable(false);
+
+      // 1. Check read follow-up in memory first ("expiry kab hai?", "price?", "read more")
+      const followUp = detectReadFollowUp(cleanQuery, Boolean(lastReadResultRef.current));
+      if (followUp.isFollowUp && lastReadResultRef.current) {
+        const replyText = formatReadFollowUpSpeech(lastReadResultRef.current, followUp.topic, lang);
+        conversationHistoryRef.current = [
+          ...conversationHistoryRef.current.slice(-5),
+          { role: 'user', text: cleanQuery },
+          { role: 'assistant', text: replyText },
+        ];
+        lastSpokenPhraseRef.current = replyText;
+        setAssistant((prev) => ({
+          ...prev,
+          language: lang,
+          lastTranscript: cleanQuery,
+          lastSpokenText: replyText,
+        }));
+        await audioPlayerRef.current?.speak(replyText, {
+          lang,
+          requestToken: currentToken,
+          skipSanitize: true,
+        });
+        return;
+      }
+
+      // 2. Match against manifest samples
+      let samples = demoSamplesRef.current;
+      if (samples.length === 0) {
+        const loaded = await loadDemoManifest();
+        samples = loaded.items;
+        demoSamplesRef.current = samples;
+        setDemoSamples(samples);
+      }
+      if (assistantRef.current.requestToken !== currentToken) return;
+
+      const matched = matchDemoSampleByQuestion(
+        samples,
+        cleanQuery,
+        lang,
+        activeDemoSampleRef.current?.id
+      );
+      if (matched) {
+        await runDemoSample(matched, cleanQuery, lang);
+        return;
+      }
+
+      const hint = DEMO_UNMATCHED_HINT[lang] || DEMO_UNMATCHED_HINT.en;
+      lastSpokenPhraseRef.current = hint;
+      setAssistant((prev) => ({
+        ...prev,
+        language: lang,
+        lastTranscript: cleanQuery,
+        lastSpokenText: hint,
+      }));
+      await audioPlayerRef.current?.speak(hint, {
+        lang,
+        requestToken: currentToken,
+        skipSanitize: true,
+      });
+    },
+    [runDemoSample]
+  );
+
+  /**
+   * Enters Demo Mode cleanly (keyless, ?demo=1, offline, or fallback offer).
+   */
+  const enterDemoMode = useCallback(
+    async (opts?: { speakWelcome?: boolean }) => {
+      setUserSelectedDemo(true);
+      isDemoModeRef.current = true;
+      setOfferDemoMode(false);
+      setErrorMessage(null);
+      setHasStarted(true);
+      audioPlayerRef.current?.unlockAudio();
+      audioCaptureRef.current?.cancelCurrentSpeech();
+      audioPlayerRef.current?.stopAll();
+      audioPlayerRef.current?.setGnaniAvailable(false);
+      geminiAbortRef.current?.abort();
+
+      let samples = demoSamplesRef.current;
+      if (samples.length === 0) {
+        const loaded = await loadDemoManifest();
+        samples = loaded.items;
+        demoSamplesRef.current = samples;
+        setDemoSamples(samples);
+      }
+      if (samples.length > 0 && !activeDemoSampleRef.current) {
+        setActiveDemoSample(samples[0]);
+        activeDemoSampleRef.current = samples[0];
+      }
+
+      const lang = assistantRef.current.language;
+      const welcome = DEMO_WELCOME_COPY[lang] || DEMO_WELCOME_COPY.en;
+      const nextState: AssistantState = {
+        ...transitionState(assistantRef.current, { type: 'START' }),
+        state: 'OBSERVING',
+        lastSpokenText: welcome,
+      };
+      const token = nextState.requestToken;
+      assistantRef.current = nextState;
+      setAssistant(nextState);
+
+      if (opts?.speakWelcome !== false) {
+        lastSpokenPhraseRef.current = welcome;
+        await audioPlayerRef.current?.speak(welcome, {
+          lang,
+          requestToken: token,
+          skipSanitize: true,
+        });
+      }
+    },
+    []
+  );
+
+  /**
    * Handle captured speech audio from VAD or tap
    */
   const handleSpeechCaptured = useCallback(async (wavBlob: Blob, fallbackTranscript?: string) => {
@@ -396,7 +881,7 @@ export default function App() {
     let transcript = '';
     let detectedLang = assistantRef.current.language;
 
-    if (effectiveKeysRef.current.hasGnani) {
+    if (effectiveKeysRef.current.hasGnani && !isDemoModeRef.current && navigator.onLine !== false) {
       try {
         const sttResult = await transcribeAudio(wavBlob, undefined, detectedLang);
         transcript = (sttResult.transcript || '').trim();
@@ -404,21 +889,20 @@ export default function App() {
       } catch (err: any) {
         if (assistantRef.current.requestToken !== currentToken) return;
 
-        console.warn('Gnani STT error, checking fallback transcript or direct audio:', err);
+        console.warn('Gnani STT error, checking fallback transcript');
 
         if (cleanFallback) {
           transcript = cleanFallback;
           detectedLang = detectTextLanguage(transcript, detectedLang);
-        } else if (err instanceof GnaniError && (err.status === 401 || err.status === 402 || err.status === 403)) {
-          speakAndShowError(
-            pickLang(detectedLang, {
-              en: "My voice service isn't accepting the key.",
-              hi: 'मेरी वॉइस सेवा कुंजी स्वीकार नहीं कर रही है।',
-              mr: 'माझी व्हॉइस सेवा की स्वीकारत नाही आहे.',
-            }),
-            detectedLang
-          );
-          return;
+        } else {
+          setMicUnavailableReason('stt_failed');
+          if (err instanceof GnaniError && (err.status === 401 || err.status === 402 || err.status === 403)) {
+            speakAndShowError(
+              getMicFallbackNotice('stt_failed', detectedLang),
+              detectedLang
+            );
+            return;
+          }
         }
       }
     } else if (cleanFallback) {
@@ -434,9 +918,15 @@ export default function App() {
       detectedLang = detectTextLanguage(transcript, detectedLang);
     }
 
-    // Only base64-encode WAV audio for multimodal Gemini fallback if Gemini key is available and we still have no transcript
+    // Only base64-encode WAV audio for multimodal Gemini fallback if live Gemini is active
     let audioBase64 = '';
-    if (!transcript && wavBlob.size > 44 && effectiveKeysRef.current.hasGemini) {
+    if (
+      !transcript &&
+      wavBlob.size > 44 &&
+      effectiveKeysRef.current.hasGemini &&
+      !isDemoModeRef.current &&
+      navigator.onLine !== false
+    ) {
       try {
         audioBase64 = await blobToBase64(wavBlob);
       } catch {
@@ -445,11 +935,12 @@ export default function App() {
     }
 
     if (!transcript && !audioBase64) {
-      // Empty transcript and no audio is treated as noise, ignore silently
+      // Empty transcript and no audio: increment failure count and surface STT fallback chips on >=2 failures
       setAssistant((prev) => {
         const next = transitionState(prev, { type: 'TRANSCRIPTION_EMPTY' });
         if (next.consecutiveSttFailures >= 2) {
-          speakAndShowError("I couldn't hear that. Please try again, or tap and speak.");
+          setMicUnavailableReason('stt_failed');
+          speakAndShowError(getMicFallbackNotice('stt_failed', detectedLang), detectedLang);
         }
         return next;
       });
@@ -479,8 +970,25 @@ export default function App() {
       })
     );
 
-    // Reuse the frame snapped when the user asked (fall back to live frame if unavailable)
-    const imageBase64 = capturedFrame.base64;
+    // Demo Mode / Offline routing (never calls /api/gemini/* or /api/gnani/*)
+    if (isDemoModeRef.current && transcript) {
+      await handleDemoQuestion(transcript, detectedLang, currentToken);
+      return;
+    }
+
+    // Route "Read this" intents & follow-ups from memory before general Q&A
+    if (transcript) {
+      const handledByRead = await tryHandleReadFlow(
+        transcript,
+        detectedLang,
+        currentToken,
+        capturedFrame.thumb
+      );
+      if (handledByRead) return;
+    }
+
+    // Reuse uploaded photo if user uploaded one, else live frame snapped when user asked
+    const imageBase64 = uploadedPhoto?.base64 || capturedFrame.base64;
 
     // Call Gemini with user question and history context (or report keyless status cleanly)
     if (!effectiveKeysRef.current.hasGemini) {
@@ -561,18 +1069,20 @@ export default function App() {
     } catch (err: any) {
       if (assistantRef.current.requestToken !== currentToken) return;
       if (err.name !== 'AbortError') {
-        console.error('Answer question error:', err);
-        speakAndShowError(
-          pickLang(detectedLang, {
-            en: "I couldn't answer that right now. Please try again.",
-            hi: 'माफ़ कीजिए, मैं अभी उत्तर नहीं दे पा रही हूँ। कृपया दोबारा पूछें।',
-            mr: 'माफ करा, मी आत्ता उत्तर देऊ शकत नाही. कृपया पुन्हा विचारा.',
-          }),
-          detectedLang
-        );
+        console.error('Answer question error:', err instanceof Error ? err.message : 'Error');
+        const status = err instanceof GeminiError ? err.status : undefined;
+        const code = err instanceof GeminiError ? err.code : undefined;
+        setOfferDemoMode(true);
+        speakAndShowError(getGeminiFallbackNotice({ status, code }, detectedLang), detectedLang);
       }
     }
-  }, [snapshotQuestionFrame, speakAndShowError]);
+  }, [
+    snapshotQuestionFrame,
+    speakAndShowError,
+    tryHandleReadFlow,
+    handleDemoQuestion,
+    uploadedPhoto,
+  ]);
 
   /**
    * Directly asks Drishti a question about the current camera view
@@ -589,30 +1099,44 @@ export default function App() {
       audioPlayerRef.current?.stopAll();
       geminiAbortRef.current?.abort();
 
-      const currentToken = assistantRef.current.requestToken + 1;
-      setAssistant((prev) => {
-        const next = transitionState(prev, { type: 'BARGE_IN_OR_TAP' });
-        return {
-          ...next,
-          state: 'THINKING',
-          lastTranscript: q,
-          requestToken: currentToken,
-        };
-      });
+      const nextDirectState: AssistantState = {
+        ...transitionState(assistantRef.current, { type: 'BARGE_IN_OR_TAP' }),
+        state: 'THINKING',
+        lastTranscript: q,
+      };
+      const currentToken = nextDirectState.requestToken;
+      assistantRef.current = nextDirectState;
+      setAssistant(nextDirectState);
 
       const capturedFrame = snapshotQuestionFrame();
-      const imageBase64 = capturedFrame.base64;
+      const imageBase64 = uploadedPhoto?.base64 || capturedFrame.base64;
 
       const abortController = new AbortController();
       geminiAbortRef.current = abortController;
 
       const questionLang = detectTextLanguage(q, assistantRef.current.language);
+
+      // Demo Mode / Offline routing (zero /api/gemini/* or /api/gnani/* requests)
+      if (isDemoModeRef.current || (typeof navigator !== 'undefined' && navigator.onLine === false)) {
+        await handleDemoQuestion(q, questionLang, currentToken);
+        return;
+      }
+
+      const handledByRead = await tryHandleReadFlow(
+        q,
+        questionLang,
+        currentToken,
+        capturedFrame.thumb
+      );
+      if (handledByRead) return;
+
       if (!effectiveKeysRef.current.hasGemini) {
         const keylessAnswer = pickLang(questionLang, {
           en: 'Live AI vision key is not set. Demo mode is available on the start screen.',
           hi: 'लाइव एआई विज़न कुंजी सेट नहीं है। स्टार्ट स्क्रीन पर डेमो मोड उपलब्ध है।',
           mr: 'लाइव्ह एआय व्हिजन की सेट केलेली नाही. स्टार्ट स्क्रीनवर डेमो मोड उपलब्ध आहे.',
         });
+        setOfferDemoMode(true);
         setAssistant((prev) => ({
           ...prev,
           lastSpokenText: keylessAnswer,
@@ -620,16 +1144,19 @@ export default function App() {
         await audioPlayerRef.current?.speak(keylessAnswer, {
           lang: questionLang,
           requestToken: currentToken,
+          skipSanitize: true,
         });
         return;
       }
 
       try {
-        const recentMemoryFrames = frameMemoryRef.current.selectFramesForQuestion(
-          Date.now(),
-          capturedFrame.thumb,
-          q
-        );
+        const recentMemoryFrames = uploadedPhoto
+          ? []
+          : frameMemoryRef.current.selectFramesForQuestion(
+              Date.now(),
+              capturedFrame.thumb,
+              q
+            );
         const questionRes = await answerQuestion(
           q,
           imageBase64,
@@ -669,19 +1196,187 @@ export default function App() {
       } catch (err: any) {
         if (assistantRef.current.requestToken !== currentToken) return;
         if (err.name !== 'AbortError') {
-          console.error('Answer direct question error:', err);
-          speakAndShowError(
-            pickLang(questionLang, {
-              en: "I couldn't answer that right now. Please try again.",
-              hi: 'माफ़ कीजिए, मैं अभी उत्तर नहीं दे पा रही हूँ। कृपया दोबारा पूछें।',
-              mr: 'माफ करा, मी आत्ता उत्तर देऊ शकत नाही. कृपया पुन्हा विचारा.',
-            }),
-            questionLang
-          );
+          console.error('Answer direct question error:', err instanceof Error ? err.message : 'Error');
+          const status = err instanceof GeminiError ? err.status : undefined;
+          const code = err instanceof GeminiError ? err.code : undefined;
+          setOfferDemoMode(true);
+          speakAndShowError(getGeminiFallbackNotice({ status, code }, questionLang), questionLang);
         }
       }
     },
-    [snapshotQuestionFrame, speakAndShowError]
+    [
+      snapshotQuestionFrame,
+      speakAndShowError,
+      tryHandleReadFlow,
+      handleDemoQuestion,
+      uploadedPhoto,
+    ]
+  );
+
+  /**
+   * Handles "Upload a photo" file input (camera denied / unavailable / insecure origin / manual check).
+   */
+  const handlePhotoUpload = useCallback(async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+
+    const lang = assistantRef.current.language;
+    const validation = validateClientImageFile(file);
+    if (validation.ok === false) {
+      const errMsg =
+        validation.reason === 'too_large'
+          ? getGeminiFallbackNotice({ status: 413, code: 'payload_too_large' }, lang)
+          : pickLang(lang, {
+              en: 'Please choose a JPEG, PNG, or WebP photo under 2 megabytes.',
+              hi: 'कृपया दो मेगाबाइट से कम की जेपीईजी, पीएनजी या वेबपी तस्वीर चुनें।',
+              mr: 'कृपया दोन मेगाबाइटपेक्षा कमी आकाराचा जेपीईजी, पीएनजी किंवा वेबपी फोटो निवडा.',
+            });
+      setOfferDemoMode(true);
+      await speakAndShowError(errMsg, lang);
+      return;
+    }
+
+    try {
+      const dataUrl = await new Promise<string>((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = () => resolve(String(reader.result || ''));
+        reader.onerror = () => reject(new Error('Failed to read image file'));
+        reader.readAsDataURL(file);
+      });
+
+      const img = await new Promise<HTMLImageElement>((resolve, reject) => {
+        const el = new Image();
+        el.onload = () => resolve(el);
+        el.onerror = () => reject(new Error('Invalid image file'));
+        el.src = dataUrl;
+      });
+
+      const maxWidth = 1280;
+      const scale = img.naturalWidth > maxWidth ? maxWidth / img.naturalWidth : 1;
+      const targetW = Math.max(1, Math.round(img.naturalWidth * scale));
+      const targetH = Math.max(1, Math.round(img.naturalHeight * scale));
+      const canvas = document.createElement('canvas');
+      canvas.width = targetW;
+      canvas.height = targetH;
+      const ctx = canvas.getContext('2d');
+      if (!ctx) throw new Error('Canvas unavailable');
+      ctx.drawImage(img, 0, 0, targetW, targetH);
+
+      const previewUrl = canvas.toDataURL('image/jpeg', 0.85);
+      const base64 = previewUrl.replace(/^data:image\/jpeg;base64,/, '');
+
+      setErrorMessage(null);
+      setActiveDemoSample(null);
+      activeDemoSampleRef.current = null;
+      setUploadedPhoto({ previewUrl, base64, fileName: file.name });
+
+      audioPlayerRef.current?.unlockAudio();
+      audioCaptureRef.current?.cancelCurrentSpeech();
+      audioPlayerRef.current?.stopAll();
+      geminiAbortRef.current?.abort();
+
+      const nextState: AssistantState = {
+        ...transitionState(assistantRef.current, { type: 'BARGE_IN_OR_TAP' }),
+        state: 'THINKING',
+        lastTranscript: file.name,
+      };
+      const currentToken = nextState.requestToken;
+      assistantRef.current = nextState;
+      setAssistant(nextState);
+
+      if (
+        isDemoModeRef.current ||
+        !effectiveKeysRef.current.hasGemini ||
+        navigator.onLine === false
+      ) {
+        setOfferDemoMode(true);
+        const demoUploadNotice = pickLang(lang, {
+          en: 'Photo loaded. Live AI keys are not active, so please pick one of the demo samples below or add an API key to read live photos.',
+          hi: 'फोटो लोड हो गया है। लाइव एआई कुंजी उपलब्ध नहीं है, इसलिए नीचे दिए डेमो नमूने आज़माएँ।',
+          mr: 'फोटो लोड झाला आहे. लाइव्ह एआय की उपलब्ध नाही, त्यामुळे खालीलपैकी एक डेमो नमुना निवडा.',
+        });
+        lastSpokenPhraseRef.current = demoUploadNotice;
+        setAssistant((prev) => ({
+          ...prev,
+          lastSpokenText: demoUploadNotice,
+        }));
+        await audioPlayerRef.current?.speak(demoUploadNotice, {
+          lang,
+          requestToken: currentToken,
+          skipSanitize: true,
+        });
+        return;
+      }
+
+      const abortController = new AbortController();
+      geminiAbortRef.current = abortController;
+      const rawResponse = await readPrintedItem(base64, lang, abortController.signal);
+      if (assistantRef.current.requestToken !== currentToken) return;
+
+      const validated = validateReadResult(rawResponse, new Date());
+      lastReadResultRef.current = validated;
+      const formatted = formatReadSpeech(validated, lang);
+      lastSpokenPhraseRef.current = formatted.text;
+      setAssistant((prev) => ({
+        ...prev,
+        language: lang,
+        lastTranscript: file.name,
+        lastSpokenText: formatted.text,
+      }));
+      await audioPlayerRef.current?.speak(formatted.text, {
+        lang,
+        requestToken: currentToken,
+        skipSanitize: true,
+      });
+    } catch (err: any) {
+      if (err?.name !== 'AbortError') {
+        const status = err instanceof GeminiError ? err.status : undefined;
+        const code = err instanceof GeminiError ? err.code : undefined;
+        setOfferDemoMode(true);
+        await speakAndShowError(getGeminiFallbackNotice({ status, code }, lang), lang);
+      }
+    }
+  }, [speakAndShowError]);
+
+  /**
+   * Browser SpeechRecognition push-to-talk fallback when Gnani STT or WebAudio mic capture fails.
+   */
+  const triggerFallbackSpeechRecognition = useCallback(
+    (e: React.MouseEvent) => {
+      e.stopPropagation();
+      const lang = assistantRef.current.language;
+      browserSpeechRecStopRef.current?.();
+      setErrorMessage(null);
+      setInterimTranscript('');
+
+      const nextListenState = transitionState(assistantRef.current, {
+        type: 'BARGE_IN_OR_TAP',
+      });
+      assistantRef.current = nextListenState;
+      setAssistant(nextListenState);
+
+      const stopHandle = startBrowserSpeechRecognitionOnce(lang, {
+        onInterim: (text) => setInterimTranscript(text),
+        onFinal: (text) => {
+          browserSpeechRecStopRef.current = null;
+          setInterimTranscript('');
+          askDirectQuestion(text);
+        },
+        onError: () => {
+          browserSpeechRecStopRef.current = null;
+          setInterimTranscript('');
+          setMicUnavailableReason('stt_failed');
+          speakAndShowError(getMicFallbackNotice('stt_failed', lang), lang);
+        },
+      });
+      browserSpeechRecStopRef.current = stopHandle;
+      if (!stopHandle) {
+        setMicUnavailableReason('mic_unavailable');
+        speakAndShowError(getMicFallbackNotice('mic_unavailable', lang), lang);
+      }
+    },
+    [askDirectQuestion, speakAndShowError]
   );
 
   /**
@@ -698,11 +1393,11 @@ export default function App() {
       // Pre-snap camera frame right at speech onset so "what is this?" matches what they were pointing at
       preCapturedFrameRef.current = snapshotQuestionFrame();
 
-      setAssistant((prev) =>
-        transitionState(prev, {
-          type: isBargeIn ? 'BARGE_IN_OR_TAP' : 'START_LISTENING',
-        })
-      );
+      const nextSpeechState = transitionState(assistantRef.current, {
+        type: isBargeIn ? 'BARGE_IN_OR_TAP' : 'START_LISTENING',
+      });
+      assistantRef.current = nextSpeechState;
+      setAssistant(nextSpeechState);
     },
     [snapshotQuestionFrame]
   );
@@ -721,10 +1416,14 @@ export default function App() {
       setHasStarted(true);
       await requestWakeLock();
 
-      // Request rear/back camera and microphone (or fallback in simulated/headless environment)
-      const stream = await acquireRearCameraStream();
-
+      // Request rear/back camera and microphone with clear fallback reason diagnostics
+      const acquisition = await acquireRearCameraStreamWithStatus();
+      const stream = acquisition.stream;
       mediaStreamRef.current = stream;
+
+      if (acquisition.unavailableReason) {
+        setCameraUnavailableReason(acquisition.unavailableReason);
+      }
 
       // Assign video stream if video element is already available
       if (videoRef.current) {
@@ -735,11 +1434,11 @@ export default function App() {
       }
 
       const initialLang = assistantRef.current.language;
-      // Initialize mic capture service
+      // Initialize mic capture service gracefully without failing startup if mic denied/unavailable
       const audioCapture = new AudioCaptureService();
       audioCaptureRef.current = audioCapture;
       audioCapture.setLanguage(initialLang);
-      await audioCapture.start(stream, {
+      const micStartResult = await audioCapture.start(stream, {
         onSpeechStart: handleSpeechStart,
         onSpeechEnd: (blob, _durationMs, fallbackTranscript) => {
           handleSpeechCaptured(blob, fallbackTranscript);
@@ -754,6 +1453,10 @@ export default function App() {
         },
       });
 
+      if (!micStartResult.ok) {
+        setMicUnavailableReason(micStartResult.reason || 'mic_unavailable');
+      }
+
       if (assistantRef.current.requestToken !== startToken) {
         return;
       }
@@ -765,17 +1468,42 @@ export default function App() {
           new Promise<void>((r) => setTimeout(r, 1500)),
         ]);
       }
-      audioPlayerRef.current?.setGnaniAvailable(effectiveKeysRef.current.hasGnani);
 
-      // Speak greeting (onStartSpeaking updates caption + SPEAKING state once audio starts)
-      const greeting = pickLang(initialLang, {
-        en: GREETING_EN,
-        hi: GREETING_HI,
-        mr: GREETING_MR,
-      });
-      await audioPlayerRef.current?.speak(greeting, {
+      const demoActiveNow =
+        isDemoModeRef.current ||
+        (typeof navigator !== 'undefined' && navigator.onLine === false) ||
+        parseDemoQueryFlag(window.location.search);
+      audioPlayerRef.current?.setGnaniAvailable(
+        effectiveKeysRef.current.hasGnani && !demoActiveNow
+      );
+
+      // Load demo samples if we are starting without Gemini keys or offline
+      if (demoActiveNow && demoSamplesRef.current.length === 0) {
+        loadDemoManifest().then((m) => {
+          demoSamplesRef.current = m.items;
+          setDemoSamples(m.items);
+          if (m.items.length > 0 && !activeDemoSampleRef.current) {
+            setActiveDemoSample(m.items[0]);
+            activeDemoSampleRef.current = m.items[0];
+          }
+        });
+      }
+
+      // Announce camera fallback reason or greeting cleanly
+      const introSpeech = acquisition.unavailableReason
+        ? getCameraFallbackNotice(acquisition.unavailableReason, initialLang)
+        : !micStartResult.ok && demoActiveNow
+        ? DEMO_WELCOME_COPY[initialLang] || DEMO_WELCOME_COPY.en
+        : pickLang(initialLang, {
+            en: GREETING_EN,
+            hi: GREETING_HI,
+            mr: GREETING_MR,
+          });
+
+      await audioPlayerRef.current?.speak(introSpeech, {
         lang: initialLang,
         requestToken: startToken,
+        skipSanitize: Boolean(acquisition.unavailableReason || demoActiveNow),
       });
 
       // Enter OBSERVING only if not interrupted during greeting
@@ -783,12 +1511,12 @@ export default function App() {
         setAssistant((prev) => transitionState(prev, { type: 'START' }));
       }
     } catch (err: any) {
-      console.error('Initialization error:', err);
+      console.error('Initialization warning:', err instanceof Error ? err.message : 'Error');
       isStartingRef.current = false;
-      setHasStarted(false);
-      speakAndShowError(
-        'I need camera and microphone access to help you. Please allow them and reopen the app.'
-      );
+      setCameraUnavailableReason('camera_unavailable');
+      setMicUnavailableReason('mic_unavailable');
+      const fallbackText = getCameraFallbackNotice('camera_unavailable', assistantRef.current.language);
+      await speakAndShowError(fallbackText, assistantRef.current.language);
     }
   };
 
@@ -817,7 +1545,6 @@ export default function App() {
       // Toggle QUIET mode
       const isCurrentlyQuiet = assistantRef.current.isQuiet;
       const willBeQuiet = !isCurrentlyQuiet;
-      const nextToken = assistantRef.current.requestToken + 1;
       const currentLang = assistantRef.current.language;
 
       // Cancel any ongoing capture or playback
@@ -825,7 +1552,10 @@ export default function App() {
       audioPlayerRef.current?.stopAll();
       geminiAbortRef.current?.abort();
 
-      setAssistant((prev) => transitionState(prev, { type: 'TOGGLE_QUIET' }));
+      const nextQuietState = transitionState(assistantRef.current, { type: 'TOGGLE_QUIET' });
+      const nextToken = nextQuietState.requestToken;
+      assistantRef.current = nextQuietState;
+      setAssistant(nextQuietState);
 
       const announcement = pickLang(currentLang, {
         en: willBeQuiet ? 'Quiet mode on' : 'Quiet mode off',
@@ -851,11 +1581,15 @@ export default function App() {
       // Stop everything and go to LISTENING now
       audioPlayerRef.current?.stopAll();
       geminiAbortRef.current?.abort();
-      setAssistant((prev) => transitionState(prev, { type: 'BARGE_IN_OR_TAP' }));
+      const nextTapState = transitionState(assistantRef.current, { type: 'BARGE_IN_OR_TAP' });
+      assistantRef.current = nextTapState;
+      setAssistant(nextTapState);
       audioCaptureRef.current?.forceStartListening();
     } else if (currentState === 'OBSERVING' || currentState === 'QUIET') {
       // Push-to-talk: start listening
-      setAssistant((prev) => transitionState(prev, { type: 'BARGE_IN_OR_TAP' }));
+      const nextTapState = transitionState(assistantRef.current, { type: 'BARGE_IN_OR_TAP' });
+      assistantRef.current = nextTapState;
+      setAssistant(nextTapState);
       audioCaptureRef.current?.forceStartListening();
     } else if (currentState === 'LISTENING') {
       // End capture now and send
@@ -922,14 +1656,16 @@ export default function App() {
   const toggleQuietMode = (e: React.MouseEvent) => {
     e.stopPropagation();
     const willBeQuiet = !assistantRef.current.isQuiet;
-    const nextToken = assistantRef.current.requestToken + 1;
     const currentLang = assistantRef.current.language;
 
     audioCaptureRef.current?.cancelCurrentSpeech();
     audioPlayerRef.current?.stopAll();
     geminiAbortRef.current?.abort();
 
-    setAssistant((prev) => transitionState(prev, { type: 'TOGGLE_QUIET' }));
+    const nextQuietState = transitionState(assistantRef.current, { type: 'TOGGLE_QUIET' });
+    const nextToken = nextQuietState.requestToken;
+    assistantRef.current = nextQuietState;
+    setAssistant(nextQuietState);
 
     const announcement = pickLang(currentLang, {
       en: willBeQuiet ? 'Quiet mode on' : 'Quiet mode off',
@@ -943,15 +1679,33 @@ export default function App() {
     });
   };
 
-  // Support ?autostart=1 query parameter for automated testing
+  // Load Demo Mode manifest on mount & handle ?autostart=1 or ?demo=1 query parameters
   useEffect(() => {
-    if (autostartAttemptedRef.current) return;
-    const params = new URLSearchParams(window.location.search);
-    if (params.get('autostart') === '1' && !hasStarted) {
-      autostartAttemptedRef.current = true;
-      startAssistant();
+    let active = true;
+    loadDemoManifest().then((manifest) => {
+      if (!active) return;
+      demoSamplesRef.current = manifest.items;
+      setDemoSamples(manifest.items);
+      if (manifest.items.length > 0 && !activeDemoSampleRef.current) {
+        setActiveDemoSample(manifest.items[0]);
+        activeDemoSampleRef.current = manifest.items[0];
+      }
+    });
+
+    if (!autostartAttemptedRef.current) {
+      const params = new URLSearchParams(window.location.search);
+      if (parseDemoQueryFlag(window.location.search)) {
+        autostartAttemptedRef.current = true;
+        enterDemoMode({ speakWelcome: false });
+      } else if (params.get('autostart') === '1' && !hasStarted) {
+        autostartAttemptedRef.current = true;
+        startAssistant();
+      }
     }
-  }, [hasStarted]);
+    return () => {
+      active = false;
+    };
+  }, [hasStarted, enterDemoMode]);
 
   // Fetch /api/health once on mount to detect whether Gemini & Gnani keys are configured
   useEffect(() => {
@@ -968,7 +1722,9 @@ export default function App() {
           manualGnaniSet
         );
         effectiveKeysRef.current = nextEffective;
-        audioPlayerRef.current?.setGnaniAvailable(nextEffective.hasGnani);
+        const offlineNow = typeof navigator !== 'undefined' && navigator.onLine === false;
+        const demoNow = !nextEffective.hasGemini || offlineNow || parseDemoQueryFlag(window.location.search);
+        audioPlayerRef.current?.setGnaniAvailable(nextEffective.hasGnani && !demoNow);
       })
       .catch(() => {
         if (!active) return;
@@ -980,7 +1736,7 @@ export default function App() {
           manualGnaniSet
         );
         effectiveKeysRef.current = nextEffective;
-        audioPlayerRef.current?.setGnaniAvailable(nextEffective.hasGnani);
+        audioPlayerRef.current?.setGnaniAvailable(nextEffective.hasGnani && !isDemoModeRef.current);
       });
     healthCheckPromiseRef.current = promise;
     return () => {
@@ -988,14 +1744,35 @@ export default function App() {
     };
   }, []);
 
-  // Offline / Online listeners
+  // Offline / Online listeners: speak short notice and auto-switch to Demo Mode when offline
   useEffect(() => {
     const handleOffline = () => {
-      speakAndShowError("I've lost my connection. I'll keep trying.");
+      setIsOffline(true);
+      geminiAbortRef.current?.abort();
+      audioPlayerRef.current?.setGnaniAvailable(false);
+      const lang = assistantRef.current.language;
+      const notice = getOfflineNotice(lang);
+      setErrorMessage(notice);
+      setAssistant((prev) => ({
+        ...prev,
+        lastSpokenText: notice,
+      }));
+      audioPlayerRef.current?.speak(notice, {
+        lang,
+        requestToken: assistantRef.current.requestToken,
+        skipSanitize: true,
+      });
+    };
+    const handleOnline = () => {
+      setIsOffline(false);
     };
     window.addEventListener('offline', handleOffline);
-    return () => window.removeEventListener('offline', handleOffline);
-  }, [speakAndShowError]);
+    window.addEventListener('online', handleOnline);
+    return () => {
+      window.removeEventListener('offline', handleOffline);
+      window.removeEventListener('online', handleOnline);
+    };
+  }, []);
 
   // 1. Initial Launch / Start Screen
   if (!hasStarted) {
@@ -1044,14 +1821,29 @@ export default function App() {
                 mr: 'हँड्स-फ्री व्हॉइस कॅमेरा गाइड. तुमच्या समोर काय आहे ते सांगते आणि प्रश्नांची उत्तरे देते.',
               })}
             </p>
+            <p className="mt-1.5 text-xs text-ink max-w-xs leading-snug">
+              {pickLang(assistant.language, {
+                en: 'Say "Read this" to read notes, medicine packs, food labels, or bills aloud.',
+                hi: 'नोट, दवा की पट्टी, खाने के पैकेट या बिल सुनने के लिए "पढ़ो" कहें।',
+                mr: 'नोटा, औषधांचे पाकीट, खाद्यपदार्थ किंवा बिल ऐकण्यासाठी "वाचून दाखव" म्हणा.',
+              })}
+            </p>
           </button>
 
-          {effectiveKeys.isKeylessBannerVisible && (
+          {(effectiveKeys.isKeylessBannerVisible || isDemoMode) && (
             <section
               className="mt-4 w-full max-w-xs bg-white border-2 border-[#000000] rounded-[10px] p-3.5 text-left shadow-xs space-y-2.5"
               aria-label="Keyless demo status"
               onClick={(e) => e.stopPropagation()}
             >
+              {isDemoMode && (
+                <div
+                  role="status"
+                  className="inline-block bg-[#111827] text-white text-[10px] font-bold tracking-wide uppercase px-2 py-1 rounded-[4px]"
+                >
+                  {DEMO_BADGE_COPY[assistant.language] || DEMO_BADGE_COPY.en}
+                </div>
+              )}
               <p className="text-xs font-semibold text-[#000000] leading-snug">
                 {pickLang(assistant.language, {
                   en: 'Live AI keys not set. Demo mode available.',
@@ -1063,8 +1855,7 @@ export default function App() {
                 type="button"
                 onClick={(e) => {
                   e.stopPropagation();
-                  // TODO: Launch scripted keyless demo flow in a later task
-                  setDemoPlaceholderActive((prev) => !prev);
+                  enterDemoMode({ speakWelcome: true });
                 }}
                 className="w-full inline-flex items-center justify-center gap-1.5 py-2 px-3 bg-[#2F3BE0] hover:bg-[#2530c0] active:scale-[0.99] text-white text-xs font-medium rounded-[8px] transition-colors cursor-pointer"
               >
@@ -1077,18 +1868,6 @@ export default function App() {
                   })}
                 </span>
               </button>
-              {demoPlaceholderActive && (
-                <p
-                  role="status"
-                  className="text-[11px] text-[#000000] bg-[#FCF7F2] border border-line rounded-[6px] px-2.5 py-1.5 leading-snug"
-                >
-                  {pickLang(assistant.language, {
-                    en: 'Demo mode selected (scripted walkthrough coming next). Tap above to test camera and browser speech.',
-                    hi: 'डेमो मोड चुना गया (पूरा डेमो अगले चरण में)। कैमरा और ब्राउज़र वॉइस आज़माने के लिए ऊपर टैप करें।',
-                    mr: 'डेमो मोड निवडला (पूर्ण डेमो पुढच्या टप्प्यात). कॅमेरा आणि ब्राउझर व्हॉइस तपासण्यासाठी वर टॅप करा.',
-                  })}
-                </p>
-              )}
             </section>
           )}
 
@@ -1161,14 +1940,23 @@ export default function App() {
       aria-label="Drishti AI active camera screen. Tap anywhere to talk, double-tap for quiet mode."
     >
       {/* 1. Header row */}
-      <header className="flex items-center justify-between shrink-0 h-9 px-1">
-        <div className="flex items-center gap-2">
-          <span className="font-serif-heading text-2xl tracking-tight text-ink font-normal">
+      <header className="flex flex-wrap items-center justify-between shrink-0 min-h-9 px-1 gap-x-2 gap-y-1.5">
+        <div className="flex flex-wrap items-center gap-1.5 sm:gap-2 min-w-0">
+          <span className="font-serif-heading text-xl sm:text-2xl tracking-tight text-ink font-normal shrink-0">
             Drishti AI
           </span>
+          {isDemoMode && (
+            <span
+              role="status"
+              data-testid="demo-mode-badge"
+              className="inline-flex items-center px-2 py-0.5 bg-[#111827] text-white text-[10px] font-bold tracking-wide uppercase rounded-[4px] shrink-0"
+            >
+              {DEMO_BADGE_COPY[assistant.language] || DEMO_BADGE_COPY.en}
+            </span>
+          )}
         </div>
 
-        <div className="flex items-center gap-1.5">
+        <div className="flex items-center gap-1.5 shrink-0">
           <button
             type="button"
             onClick={(e) => {
@@ -1189,6 +1977,63 @@ export default function App() {
           {renderLanguageSelector()}
         </div>
       </header>
+
+      {(activeKeylessBanner || offerDemoMode) && (
+        <section
+          className="mx-auto mb-1 w-full max-w-md bg-white border-2 border-[#000000] rounded-[8px] px-3 py-2 flex items-center justify-between gap-2 shrink-0"
+          aria-label="Fallback demo offer"
+          onClick={(e) => e.stopPropagation()}
+        >
+          <p className="text-xs font-semibold text-[#000000] leading-snug">
+            {isOffline
+              ? getOfflineNotice(assistant.language)
+              : offerDemoMode
+              ? pickLang(assistant.language, {
+                  en: 'Live AI unavailable. You can retry or switch to Demo Mode.',
+                  hi: 'लाइव एआई उपलब्ध नहीं है। दोबारा कोशिश करें या डेमो मोड आज़माएँ।',
+                  mr: 'लाइव्ह एआय उपलब्ध नाही. पुन्हा प्रयत्न करा किंवा डेमो मोड वापरा.',
+                })
+              : pickLang(assistant.language, {
+                  en: 'Live AI keys not set. Demo mode available.',
+                  hi: 'लाइव एआई कुंजी सेट नहीं हैं। डेमो मोड उपलब्ध है।',
+                  mr: 'लाइव्ह एआय की सेट केलेल्या नाहीत. डेमो मोड उपलब्ध आहे.',
+                })}
+          </p>
+          <div className="flex items-center gap-1.5 shrink-0">
+            {!isDemoMode && (
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  enterDemoMode({ speakWelcome: true });
+                }}
+                className="text-[11px] font-medium px-2.5 py-1 bg-[#2F3BE0] text-white rounded-[6px] hover:bg-[#2530c0] cursor-pointer"
+              >
+                {pickLang(assistant.language, {
+                  en: 'Try Demo Mode',
+                  hi: 'डेमो मोड',
+                  mr: 'डेमो मोड',
+                })}
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation();
+                setActiveKeylessBanner(false);
+                setOfferDemoMode(false);
+              }}
+              className="text-[11px] font-medium px-2 py-1 border border-line rounded-[6px] bg-gray-50 hover:bg-gray-100 text-ink cursor-pointer"
+            >
+              {pickLang(assistant.language, {
+                en: 'Dismiss',
+                hi: 'बंद करें',
+                mr: 'बंद करा',
+              })}
+            </button>
+          </div>
+        </section>
+      )}
 
       {errorMessage && (
         <div
@@ -1228,45 +2073,108 @@ export default function App() {
         </div>
       )}
 
-      {/* 2. Camera preview card */}
-      <div className="w-full flex-1 min-h-[190px] flex items-center justify-center my-1">
-        <div className="relative w-full max-w-[400px] sm:max-w-[580px] md:max-w-[760px] h-full min-h-[190px] max-h-[39dvh] sm:max-h-[48dvh] bg-black rounded-[10px] border border-line overflow-hidden flex items-center justify-center shadow-xs">
-          <video
-            ref={(el) => {
-              videoRef.current = el;
-              if (el && mediaStreamRef.current && el.srcObject !== mediaStreamRef.current) {
-                el.srcObject = mediaStreamRef.current;
-                el.muted = true;
-                el.setAttribute('playsinline', 'true');
-                el.play().catch(() => {});
-              }
-            }}
-            onLoadedMetadata={(e) => {
-              e.currentTarget.play().catch(() => {});
-            }}
-            playsInline
-            muted
-            autoPlay
-            className="w-full h-full object-cover"
-            aria-hidden="true"
-          />
-          {/* Subtle live indicator */}
-          <div className="absolute top-3 left-3 flex items-center gap-1.5 bg-black/45 backdrop-blur-xs px-2.5 py-1 rounded-[4px]">
-            <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse" />
+      {/* 2. Camera / Sample Preview Card */}
+      <div className="w-full flex-1 min-h-[160px] flex items-center justify-center my-1">
+        <div className="relative w-full max-w-[400px] sm:max-w-[580px] md:max-w-[760px] h-full min-h-[160px] max-h-[34dvh] sm:max-h-[42dvh] bg-black rounded-[10px] border border-line overflow-hidden flex items-center justify-center shadow-xs">
+          {uploadedPhoto ? (
+            <img
+              src={uploadedPhoto.previewUrl}
+              alt={uploadedPhoto.fileName}
+              className="w-full h-full object-contain bg-[#F3F4F6]"
+            />
+          ) : isDemoMode && activeDemoSample ? (
+            <img
+              src={activeDemoSample.image}
+              alt={activeDemoSample.title[assistant.language] || activeDemoSample.title.en}
+              className="w-full h-full object-contain bg-[#F3F4F6]"
+            />
+          ) : (
+            <video
+              ref={(el) => {
+                videoRef.current = el;
+                if (el && mediaStreamRef.current && el.srcObject !== mediaStreamRef.current) {
+                  el.srcObject = mediaStreamRef.current;
+                  el.muted = true;
+                  el.setAttribute('playsinline', 'true');
+                  el.play().catch(() => {});
+                }
+              }}
+              onLoadedMetadata={(e) => {
+                e.currentTarget.play().catch(() => {});
+              }}
+              playsInline
+              muted
+              autoPlay
+              className="w-full h-full object-cover"
+              aria-hidden="true"
+            />
+          )}
+
+          {/* Top-left preview status indicator */}
+          <div className="absolute top-3 left-3 flex items-center gap-1.5 bg-black/70 px-2.5 py-1 rounded-[4px]">
+            <span
+              className={`w-1.5 h-1.5 rounded-full ${
+                isDemoMode || uploadedPhoto || cameraUnavailableReason
+                  ? 'bg-amber-400'
+                  : 'bg-emerald-400 animate-pulse'
+              }`}
+            />
             <span className="text-[10px] font-medium text-white tracking-wider uppercase">
-              LIVE
+              {uploadedPhoto
+                ? pickLang(assistant.language, { en: 'UPLOADED', hi: 'फोटो', mr: 'फोटो' })
+                : isDemoMode
+                ? pickLang(assistant.language, { en: 'DEMO SAMPLE', hi: 'डेमो नमूना', mr: 'डेमो नमुना' })
+                : cameraUnavailableReason
+                ? pickLang(assistant.language, { en: 'NO CAMERA', hi: 'कैमरा नहीं', mr: 'कॅमेरा नाही' })
+                : 'LIVE'}
             </span>
           </div>
+
+          {/* Photo upload trigger shown when camera is unavailable, in Demo Mode, or manually inspecting a photo */}
+          {(cameraUnavailableReason !== null || isDemoMode || uploadedPhoto !== null) && (
+            <div
+              className="absolute bottom-3 right-3 flex items-center gap-1.5"
+              onClick={(e) => e.stopPropagation()}
+            >
+              <input
+                ref={photoUploadInputRef}
+                type="file"
+                accept="image/jpeg,image/png,image/webp,image/*"
+                onChange={handlePhotoUpload}
+                className="sr-only"
+                aria-label="Upload a photo to read"
+                data-testid="photo-upload-input"
+              />
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  photoUploadInputRef.current?.click();
+                }}
+                className="inline-flex items-center gap-1.5 px-2.5 py-1.5 bg-white text-[#000000] border border-[#000000] rounded-[6px] text-[11px] font-semibold shadow-xs hover:bg-gray-100 cursor-pointer"
+              >
+                <Upload className="w-3.5 h-3.5" aria-hidden="true" />
+                <span>
+                  {pickLang(assistant.language, {
+                    en: 'Upload a photo',
+                    hi: 'फोटो अपलोड करें',
+                    mr: 'फोटो अपलोड करा',
+                  })}
+                </span>
+              </button>
+            </div>
+          )}
         </div>
       </div>
 
       {/* 3. Caption block: serif heading + live/muted user transcript */}
       <div
-        className="w-full px-2 py-1 text-center shrink-0 min-h-[60px] flex flex-col items-center justify-center gap-1"
+        className="w-full px-2 py-1 text-center shrink-0 min-h-[54px] flex flex-col items-center justify-center gap-1"
         aria-live="polite"
       >
         <p
-          className={`font-serif-heading text-[19px] sm:text-[23px] font-normal text-ink leading-snug line-clamp-3 max-w-xl transition-opacity duration-200 ${
+          data-testid="assistant-caption"
+          className={`font-serif-heading text-[18px] sm:text-[22px] font-normal text-ink leading-snug line-clamp-3 max-w-xl transition-opacity duration-200 ${
             isTurnPending ? 'opacity-45' : 'opacity-100'
           }`}
         >
@@ -1284,9 +2192,89 @@ export default function App() {
         )}
       </div>
 
-      {/* 4. Voice Orb centered with uppercase label + Quick Actions */}
+      {/* Demo Samples Strip (shown cleanly in Demo Mode or when camera is unavailable/offered) */}
+      {(isDemoMode || offerDemoMode || cameraUnavailableReason !== null) &&
+        demoSamples.length > 0 && (
+          <section
+            aria-label="Demo samples"
+            className="w-full max-w-2xl mx-auto px-1 py-1 shrink-0"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-stretch gap-2 overflow-x-auto pb-1">
+              {demoSamples.map((sample) => {
+                const isSelected = activeDemoSample?.id === sample.id && !uploadedPhoto;
+                const title = sample.title[assistant.language] || sample.title.en;
+                return (
+                  <button
+                    key={sample.id}
+                    type="button"
+                    data-testid={`demo-sample-${sample.id}`}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      runDemoSample(sample);
+                    }}
+                    className={`flex flex-col items-start min-w-[116px] max-w-[140px] p-1.5 rounded-[8px] border text-left transition-colors cursor-pointer shrink-0 ${
+                      isSelected
+                        ? 'bg-[#EEF2FF] border-2 border-[#2F3BE0]'
+                        : 'bg-white border-line hover:border-[#000000]'
+                    }`}
+                  >
+                    <img
+                      src={sample.image}
+                      alt={title}
+                      className="w-full h-12 object-cover rounded-[4px] bg-[#F3F4F6] mb-1"
+                    />
+                    <span className="text-[11px] font-semibold text-[#000000] leading-tight line-clamp-2">
+                      {title}
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+          </section>
+        )}
+
+      {/* 4. Voice Orb centered with uppercase label + Quick Actions & Suggested Chips */}
       <div className="w-full flex flex-col items-center justify-center shrink-0 py-0.5 gap-1.5">
         <Orb state={assistant.state} orbRef={orbRef} />
+
+        {/* Tappable suggested-question chips & browser SpeechRecognition fallback when mic/STT unavailable or in Demo Mode */}
+        {(micUnavailableReason !== null || isDemoMode || cameraUnavailableReason !== null) && (
+          <div
+            className="w-full max-w-md flex flex-wrap items-center justify-center gap-1.5 px-1"
+            onClick={(e) => e.stopPropagation()}
+          >
+            {hasBrowserSpeechRecognition() && !isOffline && (
+              <button
+                type="button"
+                onClick={triggerFallbackSpeechRecognition}
+                className="inline-flex items-center gap-1 text-[11px] font-medium px-2.5 py-1 bg-white border border-[#000000] text-[#000000] rounded-[6px] hover:bg-gray-100 cursor-pointer"
+              >
+                <Mic className="w-3 h-3" aria-hidden="true" />
+                <span>
+                  {pickLang(assistant.language, {
+                    en: 'Speak now',
+                    hi: 'बोलें',
+                    mr: 'बोला',
+                  })}
+                </span>
+              </button>
+            )}
+            {getSuggestedQuestions(assistant.language).map((chip) => (
+              <button
+                key={chip.id}
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  askDirectQuestion(chip.prompt);
+                }}
+                className="text-[11px] font-medium px-2.5 py-1 bg-white border border-line text-[#000000] rounded-[6px] hover:border-[#000000] hover:bg-gray-50 cursor-pointer"
+              >
+                {chip.label}
+              </button>
+            ))}
+          </div>
+        )}
 
         {/* Quick Question / Actions Bar */}
         <div

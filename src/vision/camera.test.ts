@@ -1,6 +1,10 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { acquireRearCameraStream, pickRearCameraDeviceId } from './camera';
+import {
+  acquireRearCameraStream,
+  acquireRearCameraStreamWithStatus,
+  pickRearCameraDeviceId,
+} from './camera';
 
 test('pickRearCameraDeviceId prefers labeled back/rear/environment camera', () => {
   const id = pickRearCameraDeviceId([
@@ -100,7 +104,7 @@ test('acquireRearCameraStream switches away from front camera when post-permissi
 });
 
 test('acquireRearCameraStream falls back to simulated stream when all camera attempts fail', async () => {
-  const simulated = { id: 'sim' } as unknown as MediaStream;
+  const simulated = { id: 'sim', getAudioTracks: () => [], getVideoTracks: () => [] } as unknown as MediaStream;
   const result = await acquireRearCameraStream(
     {
       getUserMedia: async () => {
@@ -110,4 +114,29 @@ test('acquireRearCameraStream falls back to simulated stream when all camera att
     () => simulated
   );
   assert.equal(result, simulated);
+});
+
+test('acquireRearCameraStreamWithStatus reports insecure_origin and camera_denied reasons', async () => {
+  const simulated = { id: 'sim', getAudioTracks: () => [], getVideoTracks: () => [] } as unknown as MediaStream;
+
+  const insecure = await acquireRearCameraStreamWithStatus({
+    isSecureContext: false,
+    fallbackStreamFactory: () => simulated,
+  });
+  assert.equal(insecure.isSimulated, true);
+  assert.equal(insecure.unavailableReason, 'insecure_origin');
+
+  const deniedErr = new Error('User denied camera');
+  deniedErr.name = 'NotAllowedError';
+  const denied = await acquireRearCameraStreamWithStatus({
+    isSecureContext: true,
+    mediaDevices: {
+      getUserMedia: async () => {
+        throw deniedErr;
+      },
+    },
+    fallbackStreamFactory: () => simulated,
+  });
+  assert.equal(denied.isSimulated, true);
+  assert.equal(denied.unavailableReason, 'camera_denied');
 });

@@ -125,15 +125,28 @@ export class AudioCaptureService {
     }
   }
 
+  get hasSpeechRecognitionSupport(): boolean {
+    return Boolean(this.speechRecognition);
+  }
+
   /**
-   * Initializes microphone capture and VAD using AudioWorklet with ScriptProcessor fallback
+   * Initializes microphone capture and VAD using AudioWorklet with ScriptProcessor fallback.
+   * Returns availability status without throwing if microphone tracks are missing/denied.
    */
-  async start(stream: MediaStream, callbacks: AudioCaptureCallbacks): Promise<void> {
-    if (this.isRunning) return;
+  async start(
+    stream: MediaStream,
+    callbacks: AudioCaptureCallbacks
+  ): Promise<{
+    ok: boolean;
+    hasSpeechRecognition: boolean;
+    reason?: 'mic_denied' | 'mic_unavailable';
+  }> {
+    if (this.isRunning) {
+      return { ok: true, hasSpeechRecognition: Boolean(this.speechRecognition) };
+    }
 
     this.mediaStream = stream;
     this.callbacks = callbacks;
-    this.isRunning = true;
     this.isSpeechActive = false;
 
     // Initialize native SpeechRecognition for fallback if available in browser
@@ -162,7 +175,7 @@ export class AudioCaptureService {
           }
         };
         recognition.onerror = () => {
-          // Ignore SpeechRecognition errors (handled gracefully via WAV STT)
+          // Ignore SpeechRecognition errors (handled gracefully via WAV STT / chips)
         };
         this.speechRecognition = recognition;
       } catch {
@@ -170,68 +183,96 @@ export class AudioCaptureService {
       }
     }
 
-    const AudioCtx = window.AudioContext || (window as any).webkitAudioContext;
-    this.audioContext = new AudioCtx();
-    if (this.audioContext.state === 'suspended') {
-      await this.audioContext.resume();
+    const audioTracks = stream.getAudioTracks ? stream.getAudioTracks() : [];
+    if (audioTracks.length === 0) {
+      return {
+        ok: false,
+        hasSpeechRecognition: Boolean(this.speechRecognition),
+        reason: 'mic_unavailable',
+      };
     }
 
-    const sampleRate = this.audioContext.sampleRate;
-    // 400ms pre-roll buffer in samples
-    this.maxPreRollSamples = Math.round(sampleRate * 0.4);
+    try {
+      const AudioCtx = window.AudioContext || (window as any).webkitAudioContext;
+      if (!AudioCtx) {
+        return {
+          ok: false,
+          hasSpeechRecognition: Boolean(this.speechRecognition),
+          reason: 'mic_unavailable',
+        };
+      }
+      this.audioContext = new AudioCtx();
+      if (this.audioContext.state === 'suspended') {
+        await this.audioContext.resume();
+      }
 
-    this.sourceNode = this.audioContext.createMediaStreamSource(this.mediaStream);
+      const sampleRate = this.audioContext.sampleRate;
+      // 400ms pre-roll buffer in samples
+      this.maxPreRollSamples = Math.round(sampleRate * 0.4);
 
-    let useWorkletSuccess = false;
+      this.sourceNode = this.audioContext.createMediaStreamSource(this.mediaStream);
+      this.isRunning = true;
 
-    // Try AudioWorklet first as specified in section 5
-    if (this.audioContext.audioWorklet) {
-      try {
-        const blob = new Blob([AUDIO_WORKLET_CODE], { type: 'application/javascript' });
-        const workletUrl = URL.createObjectURL(blob);
+      let useWorkletSuccess = false;
+
+      // Try AudioWorklet first as specified in section 5
+      if (this.audioContext.audioWorklet) {
         try {
-          await this.audioContext.audioWorklet.addModule(workletUrl);
-        } finally {
-          URL.revokeObjectURL(workletUrl);
-        }
+          const blob = new Blob([AUDIO_WORKLET_CODE], { type: 'application/javascript' });
+          const workletUrl = URL.createObjectURL(blob);
+          try {
+            await this.audioContext.audioWorklet.addModule(workletUrl);
+          } finally {
+            URL.revokeObjectURL(workletUrl);
+          }
 
-        this.workletNode = new AudioWorkletNode(this.audioContext, 'vader-processor');
-        this.workletNode.port.onmessage = (e: MessageEvent) => {
+          this.workletNode = new AudioWorkletNode(this.audioContext, 'vader-processor');
+          this.workletNode.port.onmessage = (e: MessageEvent) => {
+            if (!this.isRunning) return;
+            const chunk: Float32Array = e.data;
+            this.handleAudioChunk(chunk, sampleRate);
+          };
+
+          this.sourceNode.connect(this.workletNode);
+          const silentGain = this.audioContext.createGain();
+          silentGain.gain.value = 0;
+          this.workletNode.connect(silentGain);
+          silentGain.connect(this.audioContext.destination);
+          useWorkletSuccess = true;
+        } catch (err) {
+          console.warn('AudioWorklet failed, using ScriptProcessorNode fallback:', err);
+          useWorkletSuccess = false;
+        }
+      }
+
+      // Fallback to ScriptProcessor if AudioWorklet unavailable
+      if (!useWorkletSuccess) {
+        const bufferSize = 2048;
+        const processor = this.audioContext.createScriptProcessor(bufferSize, 1, 1);
+        this.scriptProcessorNode = processor;
+
+        processor.onaudioprocess = (e: AudioProcessingEvent) => {
           if (!this.isRunning) return;
-          const chunk: Float32Array = e.data;
+          const inputData = e.inputBuffer.getChannelData(0);
+          const chunk = new Float32Array(inputData);
           this.handleAudioChunk(chunk, sampleRate);
         };
 
-        this.sourceNode.connect(this.workletNode);
+        this.sourceNode.connect(processor);
         const silentGain = this.audioContext.createGain();
         silentGain.gain.value = 0;
-        this.workletNode.connect(silentGain);
+        processor.connect(silentGain);
         silentGain.connect(this.audioContext.destination);
-        useWorkletSuccess = true;
-      } catch (err) {
-        console.warn('AudioWorklet failed, using ScriptProcessorNode fallback:', err);
-        useWorkletSuccess = false;
       }
-    }
 
-    // Fallback to ScriptProcessor if AudioWorklet unavailable
-    if (!useWorkletSuccess) {
-      const bufferSize = 2048;
-      const processor = this.audioContext.createScriptProcessor(bufferSize, 1, 1);
-      this.scriptProcessorNode = processor;
-
-      processor.onaudioprocess = (e: AudioProcessingEvent) => {
-        if (!this.isRunning) return;
-        const inputData = e.inputBuffer.getChannelData(0);
-        const chunk = new Float32Array(inputData);
-        this.handleAudioChunk(chunk, sampleRate);
+      return { ok: true, hasSpeechRecognition: Boolean(this.speechRecognition) };
+    } catch {
+      this.stop();
+      return {
+        ok: false,
+        hasSpeechRecognition: Boolean(SpeechRec),
+        reason: 'mic_denied',
       };
-
-      this.sourceNode.connect(processor);
-      const silentGain = this.audioContext.createGain();
-      silentGain.gain.value = 0;
-      processor.connect(silentGain);
-      silentGain.connect(this.audioContext.destination);
     }
   }
 
@@ -474,5 +515,83 @@ export class AudioCaptureService {
     this.recordedChunks = [];
     this.preRollBuffer = [];
     this.callbacks = null;
+  }
+}
+
+export function hasBrowserSpeechRecognition(): boolean {
+  if (typeof window === 'undefined') return false;
+  return Boolean((window as any).SpeechRecognition || (window as any).webkitSpeechRecognition);
+}
+
+/**
+ * Triggers a standalone browser SpeechRecognition session for push-to-talk fallback
+ * when Gnani STT or WebAudio mic capture is unavailable. Returns a stop/cancel handle.
+ */
+export function startBrowserSpeechRecognitionOnce(
+  lang: LanguageCode,
+  callbacks: {
+    onInterim?: (text: string) => void;
+    onFinal: (text: string) => void;
+    onError: () => void;
+  }
+): (() => void) | null {
+  if (typeof window === 'undefined') return null;
+  const SpeechRec = (window as any).SpeechRecognition || (window as any).webkitSpeechRecognition;
+  if (!SpeechRec) return null;
+
+  try {
+    const recognition = new SpeechRec();
+    recognition.continuous = false;
+    recognition.interimResults = true;
+    recognition.lang = lang === 'mr' ? 'mr-IN' : lang === 'hi' ? 'hi-IN' : 'en-IN';
+    let settled = false;
+    let latestTranscript = '';
+
+    recognition.onresult = (e: any) => {
+      let text = '';
+      for (let i = 0; i < e.results.length; i++) {
+        text += e.results[i][0].transcript;
+      }
+      const cleaned = text.trim();
+      if (cleaned) {
+        latestTranscript = cleaned;
+        callbacks.onInterim?.(cleaned);
+      }
+      const lastResult = e.results[e.results.length - 1];
+      if (lastResult?.isFinal && cleaned && !settled) {
+        settled = true;
+        callbacks.onFinal(cleaned);
+      }
+    };
+
+    recognition.onerror = () => {
+      if (!settled) {
+        settled = true;
+        callbacks.onError();
+      }
+    };
+
+    recognition.onend = () => {
+      if (!settled) {
+        settled = true;
+        if (latestTranscript) {
+          callbacks.onFinal(latestTranscript);
+        } else {
+          callbacks.onError();
+        }
+      }
+    };
+
+    recognition.start();
+    return () => {
+      settled = true;
+      try {
+        recognition.abort();
+      } catch {
+        // ignore
+      }
+    };
+  } catch {
+    return null;
   }
 }

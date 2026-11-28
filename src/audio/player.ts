@@ -196,9 +196,17 @@ export class AudioPlayerService {
       isHazard?: boolean;
       isNarration?: boolean;
       requestToken: number;
+      skipSanitize?: boolean;
+      isLowPriority?: boolean;
     }
   ): Promise<boolean> {
-    const { lang = 'en', requestToken, isNarration } = options;
+    const {
+      lang = 'en',
+      requestToken,
+      isNarration,
+      skipSanitize = false,
+      isLowPriority = false,
+    } = options;
 
     // Assign a unique monotonic ID for this speak invocation before aborting any prior utterance
     const speakId = ++this.currentSpeakId;
@@ -215,7 +223,9 @@ export class AudioPlayerService {
       this.activeToken !== requestToken ||
       this.currentSpeakId !== speakId;
 
-    const sanitized = sanitizeForTTS(rawText, lang);
+    const sanitized = skipSanitize
+      ? rawText.replace(/\s+/g, ' ').trim()
+      : sanitizeForTTS(rawText, lang);
     if (!sanitized) {
       if (!isSuperseded()) {
         this.callbacks.onFinishedSpeaking?.();
@@ -297,7 +307,10 @@ export class AudioPlayerService {
             blob = prefetchedResult.blob;
             preDecoded = prefetchedResult.decoded ?? null;
           } else {
-            blob = await synthesizeSpeech(sentence, { isHazard: options.isHazard });
+            blob = await synthesizeSpeech(sentence, {
+              isHazard: options.isHazard,
+              isLowPriority,
+            });
           }
           if (isSuperseded()) {
             return false;
@@ -364,7 +377,7 @@ export class AudioPlayerService {
         }
 
         // Prefetch & pre-decode next sentence while current sentence starts playing
-        if (i + 1 < sentences.length) {
+        if (!isLowPriority && i + 1 < sentences.length) {
           const nextSentence = sentences[i + 1];
           prefetchedNext = synthesizeSpeech(nextSentence, { isHazard: options.isHazard })
             .then(async (b) => ({

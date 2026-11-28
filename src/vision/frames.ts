@@ -10,6 +10,12 @@ import {
   THUMBNAIL_WIDTH,
   THUMBNAIL_HEIGHT,
 } from './differ';
+import {
+  assessFrame,
+  QUALITY_SAMPLE_WIDTH,
+  QUALITY_SAMPLE_HEIGHT,
+  type FrameQualityAssessment,
+} from './quality';
 
 export interface CapturedFrame {
   base64Data: string;
@@ -145,6 +151,132 @@ export function captureVideoFrame(
   };
 }
 
+export const MAX_STILL_WIDTH = 1280;
+export const STILL_JPEG_QUALITY = 0.85;
+export const MAX_STILL_BASE64_BYTES = 950_000;
+
+let stillCanvas: HTMLCanvasElement | null = null;
+let stillCtx: CanvasRenderingContext2D | null = null;
+
+/**
+ * Computes scaled target dimensions for a high-resolution still capture while preserving aspect ratio.
+ */
+export function computeStillDimensions(
+  origWidth: number,
+  origHeight: number,
+  maxWidth = MAX_STILL_WIDTH
+): { width: number; height: number } {
+  if (!Number.isFinite(origWidth) || !Number.isFinite(origHeight) || origWidth <= 0 || origHeight <= 0) {
+    return { width: 0, height: 0 };
+  }
+  if (origWidth <= maxWidth) {
+    return { width: Math.round(origWidth), height: Math.round(origHeight) };
+  }
+  const ratio = maxWidth / origWidth;
+  return {
+    width: Math.round(maxWidth),
+    height: Math.max(1, Math.round(origHeight * ratio)),
+  };
+}
+
+/**
+ * Captures a higher-resolution JPEG still frame (~1280px wide, quality 0.85, strictly under ~1 MB)
+ * used exclusively by the "Read this" flow for printed text, currency, medicine strips, and bills.
+ */
+export function captureStill(video: HTMLVideoElement): string | null {
+  if (!video || video.readyState < 2 || !video.videoWidth || !video.videoHeight) {
+    return null;
+  }
+
+  if (video.paused && video.srcObject) {
+    video.play().catch(() => {});
+  }
+
+  const origWidth = video.videoWidth;
+  const origHeight = video.videoHeight;
+
+  if (!stillCanvas) {
+    stillCanvas = document.createElement('canvas');
+  }
+  if (!stillCtx) {
+    stillCtx = stillCanvas.getContext('2d', { willReadFrequently: true });
+  }
+  const ctx = stillCtx;
+  if (!ctx) return null;
+
+  // Try target ~1280px at 0.85 quality first, stepping down only if payload exceeds ~1 MB
+  const attempts: Array<{ maxWidth: number; quality: number }> = [
+    { maxWidth: MAX_STILL_WIDTH, quality: STILL_JPEG_QUALITY },
+    { maxWidth: MAX_STILL_WIDTH, quality: 0.72 },
+    { maxWidth: 1024, quality: 0.72 },
+    { maxWidth: 800, quality: 0.65 },
+  ];
+
+  let lastBase64 = '';
+  for (const attempt of attempts) {
+    const { width, height } = computeStillDimensions(origWidth, origHeight, attempt.maxWidth);
+    if (width <= 0 || height <= 0) return null;
+
+    if (stillCanvas.width !== width) stillCanvas.width = width;
+    if (stillCanvas.height !== height) stillCanvas.height = height;
+
+    ctx.drawImage(video, 0, 0, width, height);
+    const encoded = stillCanvas
+      .toDataURL('image/jpeg', attempt.quality)
+      .replace(/^data:image\/jpeg;base64,/, '');
+    lastBase64 = encoded;
+
+    if (encoded.length <= MAX_STILL_BASE64_BYTES) {
+      return encoded;
+    }
+  }
+
+  return lastBase64 || null;
+}
+
+const simulatedMediaStreams = new WeakSet<MediaStream>();
+
+/**
+ * Returns true if the video stream is simulated (or unavailable/fallback) so
+ * quality checks can be skipped cleanly.
+ */
+export function isSimulatedVideoStream(video: HTMLVideoElement | null | undefined): boolean {
+  if (!video || video.readyState < 2 || !video.videoWidth || !video.videoHeight) {
+    return true;
+  }
+  const srcObj = video.srcObject as MediaStream | null;
+  if (!srcObj) return true;
+  return simulatedMediaStreams.has(srcObj);
+}
+
+/**
+ * Measures on-device sharpness and brightness from an ephemeral ~96x72 grayscale sample
+ * during an active Read flow. Retains zero image content across calls.
+ */
+export function assessVideoFrameQuality(video: HTMLVideoElement): FrameQualityAssessment | null {
+  if (isSimulatedVideoStream(video)) {
+    return null;
+  }
+  const canvas = document.createElement('canvas');
+  canvas.width = QUALITY_SAMPLE_WIDTH;
+  canvas.height = QUALITY_SAMPLE_HEIGHT;
+  const ctx = canvas.getContext('2d', { willReadFrequently: true });
+  if (!ctx) return null;
+
+  ctx.drawImage(video, 0, 0, QUALITY_SAMPLE_WIDTH, QUALITY_SAMPLE_HEIGHT);
+  const imgData = ctx.getImageData(0, 0, QUALITY_SAMPLE_WIDTH, QUALITY_SAMPLE_HEIGHT);
+  ctx.clearRect(0, 0, QUALITY_SAMPLE_WIDTH, QUALITY_SAMPLE_HEIGHT);
+
+  const grayscale = resampleToGrayscaleThumbnail(
+    imgData.data,
+    QUALITY_SAMPLE_WIDTH,
+    QUALITY_SAMPLE_HEIGHT,
+    QUALITY_SAMPLE_WIDTH,
+    QUALITY_SAMPLE_HEIGHT
+  );
+  return assessFrame(grayscale, QUALITY_SAMPLE_WIDTH, QUALITY_SAMPLE_HEIGHT);
+}
+
 /**
  * Manages vision loop states and difference computations
  */
@@ -268,5 +400,7 @@ export function createSimulatedMediaStream(): MediaStream {
   const dest = audioCtx.createMediaStreamDestination();
   const audioTrack = dest.stream.getAudioTracks()[0];
 
-  return new MediaStream([videoTrack, audioTrack]);
+  const stream = new MediaStream([videoTrack, audioTrack]);
+  simulatedMediaStreams.add(stream);
+  return stream;
 }

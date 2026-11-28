@@ -4,6 +4,10 @@
  */
 
 import { createSimulatedMediaStream } from './frames';
+import {
+  classifyCameraFailure,
+  type CameraUnavailableReason,
+} from '../services/resilience';
 
 export interface MediaDevicesLike {
   getUserMedia: (constraints: MediaStreamConstraints) => Promise<MediaStream>;
@@ -60,6 +64,14 @@ function isFrontFacingTrack(stream: MediaStream): boolean {
   }
 }
 
+function hasAudioTrack(stream: MediaStream): boolean {
+  try {
+    return typeof stream.getAudioTracks === 'function' && stream.getAudioTracks().length > 0;
+  } catch {
+    return false;
+  }
+}
+
 /**
  * Acquires a rear/back camera + microphone MediaStream on mobile devices,
  * falling back cleanly to any available camera (desktops/laptops) or simulated stream.
@@ -70,13 +82,62 @@ export async function acquireRearCameraStream(
     : undefined,
   fallbackStreamFactory: () => MediaStream = createSimulatedMediaStream
 ): Promise<MediaStream> {
-  if (!mediaDevices?.getUserMedia) {
-    return fallbackStreamFactory();
+  const result = await acquireRearCameraStreamWithStatus({
+    mediaDevices,
+    isSecureContext: typeof window !== 'undefined' ? window.isSecureContext !== false : true,
+    fallbackStreamFactory,
+  });
+  return result.stream;
+}
+
+export interface CameraAcquisitionResult {
+  stream: MediaStream;
+  isSimulated: boolean;
+  unavailableReason: CameraUnavailableReason | null;
+  audioAvailable: boolean;
+}
+
+/**
+ * Acquires a rear/back camera + microphone MediaStream on mobile devices,
+ * reporting the failure reason (insecure_origin | camera_denied | camera_unavailable)
+ * if live camera hardware cannot be opened.
+ */
+export async function acquireRearCameraStreamWithStatus(options: {
+  mediaDevices?: MediaDevicesLike;
+  isSecureContext?: boolean;
+  fallbackStreamFactory?: () => MediaStream;
+} = {}): Promise<CameraAcquisitionResult> {
+  const mediaDevices =
+    options.mediaDevices !== undefined
+      ? options.mediaDevices
+      : typeof navigator !== 'undefined'
+      ? navigator.mediaDevices
+      : undefined;
+  const isSecureContext =
+    options.isSecureContext !== undefined
+      ? options.isSecureContext
+      : typeof window !== 'undefined'
+      ? window.isSecureContext !== false
+      : true;
+  const fallbackStreamFactory = options.fallbackStreamFactory ?? createSimulatedMediaStream;
+
+  if (!isSecureContext || !mediaDevices?.getUserMedia) {
+    return {
+      stream: fallbackStreamFactory(),
+      isSimulated: true,
+      unavailableReason: classifyCameraFailure({
+        isSecureContext,
+        hasMediaDevices: Boolean(mediaDevices?.getUserMedia),
+      }),
+      audioAvailable: false,
+    };
   }
+
+  let lastError: unknown = null;
 
   // 1. Strictly prefer the back (environment) camera with ideal HD resolution
   try {
-    return await mediaDevices.getUserMedia({
+    const stream = await mediaDevices.getUserMedia({
       video: {
         facingMode: { exact: 'environment' },
         width: { ideal: 1280 },
@@ -84,30 +145,41 @@ export async function acquireRearCameraStream(
       },
       audio: DEFAULT_AUDIO_CONSTRAINTS,
     });
-  } catch {
-    // Continue to relaxed exact constraint
+    return {
+      stream,
+      isSimulated: false,
+      unavailableReason: null,
+      audioAvailable: hasAudioTrack(stream),
+    };
+  } catch (err) {
+    lastError = err;
   }
 
-  // 2. Retry strict environment camera without resolution constraints (avoids OverconstrainedError)
+  // 2. Retry strict environment camera without resolution constraints
   try {
-    return await mediaDevices.getUserMedia({
+    const stream = await mediaDevices.getUserMedia({
       video: {
         facingMode: { exact: 'environment' },
       },
       audio: DEFAULT_AUDIO_CONSTRAINTS,
     });
-  } catch {
-    // Continue to deviceId lookup / ideal fallback
+    return {
+      stream,
+      isSimulated: false,
+      unavailableReason: null,
+      audioAvailable: hasAudioTrack(stream),
+    };
+  } catch (err) {
+    lastError = err;
   }
 
   // 3. Enumerate video devices and select rear camera explicitly if labeled
-  let rearDeviceId: string | null = null;
   if (mediaDevices.enumerateDevices) {
     try {
       const devices = await mediaDevices.enumerateDevices();
-      rearDeviceId = pickRearCameraDeviceId(devices);
+      const rearDeviceId = pickRearCameraDeviceId(devices);
       if (rearDeviceId) {
-        return await mediaDevices.getUserMedia({
+        const stream = await mediaDevices.getUserMedia({
           video: {
             deviceId: { exact: rearDeviceId },
             width: { ideal: 1280 },
@@ -115,9 +187,15 @@ export async function acquireRearCameraStream(
           },
           audio: DEFAULT_AUDIO_CONSTRAINTS,
         });
+        return {
+          stream,
+          isSimulated: false,
+          unavailableReason: null,
+          audioAvailable: hasAudioTrack(stream),
+        };
       }
-    } catch {
-      // Continue to ideal environment constraint
+    } catch (err) {
+      lastError = err;
     }
   }
 
@@ -132,14 +210,13 @@ export async function acquireRearCameraStream(
       audio: DEFAULT_AUDIO_CONSTRAINTS,
     });
 
-    // If browser still handed us the front camera despite ideal:'environment', inspect post-permission labels
     if (isFrontFacingTrack(stream) && mediaDevices.enumerateDevices) {
       try {
         const devices = await mediaDevices.enumerateDevices();
         const detectedRearId = pickRearCameraDeviceId(devices);
         if (detectedRearId) {
           stopStream(stream);
-          return await mediaDevices.getUserMedia({
+          const switched = await mediaDevices.getUserMedia({
             video: {
               deviceId: { exact: detectedRearId },
               width: { ideal: 1280 },
@@ -147,18 +224,29 @@ export async function acquireRearCameraStream(
             },
             audio: DEFAULT_AUDIO_CONSTRAINTS,
           });
+          return {
+            stream: switched,
+            isSimulated: false,
+            unavailableReason: null,
+            audioAvailable: hasAudioTrack(switched),
+          };
         }
       } catch {
         // Keep the working stream if switching failed
       }
     }
 
-    return stream;
-  } catch {
-    // Continue to generic hardware camera fallback
+    return {
+      stream,
+      isSimulated: false,
+      unavailableReason: null,
+      audioAvailable: hasAudioTrack(stream),
+    };
+  } catch (err) {
+    lastError = err;
   }
 
-  // 5. Generic hardware camera fallback (e.g. desktop/laptop single webcam)
+  // 5. Generic hardware camera fallback (with audio first, then video-only if mic was denied)
   try {
     const genericStream = await mediaDevices.getUserMedia({
       video: true,
@@ -171,18 +259,89 @@ export async function acquireRearCameraStream(
         const detectedRearId = pickRearCameraDeviceId(devices);
         if (detectedRearId) {
           stopStream(genericStream);
-          return await mediaDevices.getUserMedia({
+          const switched = await mediaDevices.getUserMedia({
             video: { deviceId: { exact: detectedRearId } },
             audio: true,
           });
+          return {
+            stream: switched,
+            isSimulated: false,
+            unavailableReason: null,
+            audioAvailable: hasAudioTrack(switched),
+          };
         }
       } catch {
         // Keep genericStream if rear switch fails
       }
     }
 
-    return genericStream;
-  } catch {
-    return fallbackStreamFactory();
+    return {
+      stream: genericStream,
+      isSimulated: false,
+      unavailableReason: null,
+      audioAvailable: hasAudioTrack(genericStream),
+    };
+  } catch (err) {
+    lastError = err;
   }
+
+  // 6. Video-only camera in case microphone permission was denied
+  try {
+    const videoOnlyStream = await mediaDevices.getUserMedia({
+      video: { facingMode: { ideal: 'environment' } },
+      audio: false,
+    });
+    return {
+      stream: videoOnlyStream,
+      isSimulated: false,
+      unavailableReason: null,
+      audioAvailable: false,
+    };
+  } catch (err) {
+    lastError = err;
+  }
+
+  // 7. Audio-only fallback in case camera was denied/missing but microphone works
+  let audioOnlyTrack: MediaStreamTrack | null = null;
+  try {
+    const audioStream = await mediaDevices.getUserMedia({
+      video: false,
+      audio: DEFAULT_AUDIO_CONSTRAINTS,
+    });
+    audioOnlyTrack = audioStream.getAudioTracks?.()[0] || null;
+  } catch {
+    audioOnlyTrack = null;
+  }
+
+  const simulated = fallbackStreamFactory();
+  if (audioOnlyTrack) {
+    try {
+      const videoTrack = simulated.getVideoTracks?.()[0];
+      if (videoTrack) {
+        return {
+          stream: new MediaStream([videoTrack, audioOnlyTrack]),
+          isSimulated: true,
+          unavailableReason: classifyCameraFailure({
+            isSecureContext,
+            hasMediaDevices: true,
+            error: lastError,
+          }),
+          audioAvailable: true,
+        };
+      }
+    } catch {
+      // ignore if MediaStream constructor unavailable in mock environment
+    }
+  }
+
+  return {
+    stream: simulated,
+    isSimulated: true,
+    unavailableReason: classifyCameraFailure({
+      isSecureContext,
+      hasMediaDevices: true,
+      error: lastError,
+    }),
+    audioAvailable: false,
+  };
 }

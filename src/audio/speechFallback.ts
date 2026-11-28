@@ -120,6 +120,10 @@ export function shouldUseSpeechSynthesisFallback(options: {
     return true;
   }
 
+  if (error instanceof TypeError || (error as { name?: unknown }).name === 'TypeError') {
+    return true;
+  }
+
   return consecutiveFailures >= 2;
 }
 

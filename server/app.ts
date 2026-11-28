@@ -30,10 +30,31 @@ import {
   detectQuestionLanguage,
   resolveQuestionLanguage,
 } from './language.js';
+import { parseReadModelResponse } from './readResponse.js';
+import {
+  RateLimiter,
+  extractClientIp,
+  resolveRateLimitPerMin,
+  sanitizeErrorMessage,
+  validateAudioBase64,
+  validateImagePayload,
+  MAX_IMAGE_BYTES,
+} from './security.js';
 
 dotenv.config();
 
 const gnaniServerQueue = new GnaniServerQueue({ cooldownAfterAbortMs: 450 });
+const apiRateLimiter = new RateLimiter({
+  maxRequests: resolveRateLimitPerMin(process.env),
+});
+
+function isGeminiRateLimitError(message: string): boolean {
+  return /\b429\b|too many requests|resource_exhausted|quota|rate[_\s-]?limit/i.test(message);
+}
+
+function isGeminiTimeoutError(message: string): boolean {
+  return /timed?\s*out|deadline_exceeded|\b504\b/i.test(message);
+}
 
 function combineAbortSignals(signals: AbortSignal[]): AbortSignal {
   const controller = new AbortController();
@@ -94,10 +115,10 @@ app.use((req: any, _res: Response, next) => {
   }
   next();
 });
-// Middleware for parsing JSON with ample limit for base64 images
-app.use(express.json({ limit: '20mb' }));
+// Middleware for parsing JSON within safe cap (base64 overhead for ~2 MB images / ~5 MB audio)
+app.use(express.json({ limit: '8mb' }));
 // Middleware for parsing raw audio buffers
-app.use(express.raw({ type: ['audio/wav', 'audio/*', 'application/octet-stream'], limit: '20mb' }));
+app.use(express.raw({ type: ['audio/wav', 'audio/*', 'application/octet-stream'], limit: '8mb' }));
 
 // Helper to get environment keys (supporting standard and VITE_ prefixes, trimmed and unquoted safely)
 export function getGeminiKey(): string {
@@ -171,6 +192,24 @@ apiRouter.get('/config', (_req: Request, res: Response) => {
   res.json(status);
 });
 
+const rateLimitMiddleware = (req: Request, res: Response, next: () => void) => {
+  const ip = extractClientIp(req);
+  const verdict = apiRateLimiter.check(ip);
+  if (!verdict.allowed) {
+    res.setHeader('Retry-After', String(verdict.retryAfterSec));
+    res.status(429).json({
+      error: 'Too many requests. Please wait a moment and try again.',
+      code: 'rate_limited',
+      retryAfterSec: verdict.retryAfterSec,
+    });
+    return;
+  }
+  next();
+};
+
+apiRouter.use('/gemini', rateLimitMiddleware);
+apiRouter.use('/gnani', rateLimitMiddleware);
+
 const SCENE_INSTRUCTION_EN = `You are Drishti, a warm, calm voice guide helping a blind person with a phone camera pointed ahead.
 Return JSON: {"urgency":"hazard"|"info"|"silent","speech":"...","language":"en"}
 Rules:
@@ -225,8 +264,12 @@ apiRouter.post('/gemini/scene', async (req: Request, res: Response) => {
   try {
     const { imageBase64, recentNarration = [], language: rawLanguage = 'en' } = req.body || {};
     const reqLanguage = normalizeLang(rawLanguage, 'en');
-    if (!imageBase64) {
-      res.status(400).json({ error: 'imageBase64 is required' });
+    const validatedImage = validateImagePayload(imageBase64);
+    if (validatedImage.ok === false) {
+      res.status(validatedImage.status).json({
+        error: validatedImage.error,
+        code: validatedImage.code,
+      });
       return;
     }
 
@@ -239,7 +282,8 @@ apiRouter.post('/gemini/scene', async (req: Request, res: Response) => {
       res.status(200).json({
         urgency: 'silent',
         speech: '',
-        error: 'Missing GEMINI_API_KEY on server',
+        code: 'keys_not_set',
+        error: 'Live AI keys not set',
       });
       return;
     }
@@ -257,7 +301,8 @@ apiRouter.post('/gemini/scene', async (req: Request, res: Response) => {
       ? 'What is directly in front of the camera right now? If any obstacle, furniture, door, or path is visible, describe it briefly.'
       : `Recent: ${recentNarration.slice(-3).map((n: string) => `"${n}"`).join(', ')}. If scene changed or obstacle is closer, describe it. Otherwise urgency "silent".`;
 
-    const mimeType = imageBase64.startsWith('iVBOR') ? 'image/png' : 'image/jpeg';
+    const mimeType = validatedImage.mimeType;
+    const cleanImageBase64 = validatedImage.base64;
     const response = await generateContentWithFallback(
       ai,
       {
@@ -268,7 +313,7 @@ apiRouter.post('/gemini/scene', async (req: Request, res: Response) => {
               {
                 inlineData: {
                   mimeType,
-                  data: imageBase64,
+                  data: cleanImageBase64,
                 },
               },
               {
@@ -325,11 +370,31 @@ apiRouter.post('/gemini/scene', async (req: Request, res: Response) => {
     });
   } catch (err: any) {
     if (clientAbort.signal.aborted || res.writableEnded) return;
-    console.warn('Gemini scene narration skipped:', err?.message || err);
+    const safeMsg = sanitizeErrorMessage(err);
+    console.warn('Gemini scene narration skipped:', safeMsg);
+    if (isGeminiRateLimitError(safeMsg)) {
+      res.status(429).json({
+        urgency: 'silent',
+        speech: '',
+        code: 'rate_limited',
+        error: safeMsg,
+      });
+      return;
+    }
+    if (isGeminiTimeoutError(safeMsg)) {
+      res.status(504).json({
+        urgency: 'silent',
+        speech: '',
+        code: 'timeout',
+        error: safeMsg,
+      });
+      return;
+    }
     res.status(200).json({
       urgency: 'silent',
       speech: '',
-      error: err?.message || 'Gemini error',
+      code: 'gemini_error',
+      error: safeMsg || 'Gemini error',
     });
   } finally {
     res.off('close', onClientClose);
@@ -376,14 +441,35 @@ apiRouter.post('/gemini/question', async (req: Request, res: Response) => {
       res.status(200).json({
         speech:
           language === 'mr'
-            ? 'दृष्टीची जेमिनी एपीआई की अद्याप सेट केलेली नाही. कृपया एपीआई की बॉक्समध्ये ती टाका.'
+            ? 'लाइव्ह एआय की सेट केलेल्या नाहीत. डेमो मोड उपलब्ध आहे.'
             : language === 'hi'
-            ? 'दृष्टि का विज़न एपीआई की सेट नहीं है।'
-            : "My vision service doesn't have a Gemini API key yet. Please add it in the API keys box.",
+            ? 'लाइव एआई कुंजी सेट नहीं हैं। डेमो मोड उपलब्ध है।'
+            : 'Live AI keys not set. Demo mode available.',
         language,
-        error: 'Missing GEMINI_API_KEY on server',
+        code: 'keys_not_set',
+        error: 'Live AI keys not set',
       });
       return;
+    }
+
+    let validatedPrimaryImage: { base64: string; mimeType: string; byteLength: number } | null = null;
+    if (imageBase64 !== undefined && imageBase64 !== null && imageBase64 !== '') {
+      const check = validateImagePayload(imageBase64);
+      if (check.ok === false) {
+        res.status(check.status).json({ error: check.error, code: check.code });
+        return;
+      }
+      validatedPrimaryImage = check;
+    }
+
+    let cleanAudioBase64: string | undefined;
+    if (audioBase64 !== undefined && audioBase64 !== null && audioBase64 !== '') {
+      const audioCheck = validateAudioBase64(audioBase64);
+      if (audioCheck.ok === false) {
+        res.status(audioCheck.status).json({ error: audioCheck.error, code: audioCheck.code });
+        return;
+      }
+      cleanAudioBase64 = audioCheck.buffer.toString('base64');
     }
 
     const ai = getGenAIClient(apiKey);
@@ -394,7 +480,7 @@ apiRouter.post('/gemini/question', async (req: Request, res: Response) => {
         : language === 'hi'
         ? 'मेरे सामने क्या है?'
         : 'What is in front of me?';
-    const needsAudioTranscription = !rawQuestion && Boolean(audioBase64);
+    const needsAudioTranscription = !rawQuestion && Boolean(cleanAudioBase64);
 
     const langDisplay = getLanguageDisplayName(language);
     const systemInstruction = needsAudioTranscription
@@ -404,17 +490,32 @@ apiRouter.post('/gemini/question', async (req: Request, res: Response) => {
         )
       : SYSTEM_INSTRUCTION_TEMPLATE.replace('{LANG}', `${langDisplay} (code "${language}")`);
 
-    const sanitizedMemoryFrames = Array.isArray(recentFrames)
-      ? recentFrames
-          .filter(
-            (f: any) =>
-              f &&
-              typeof f.imageBase64 === 'string' &&
-              f.imageBase64.length > 0 &&
-              typeof f.secondsAgo === 'number'
-          )
-          .slice(-5)
-      : [];
+    const sanitizedMemoryFrames: Array<{ base64: string; mimeType: string; secondsAgo: number; narration?: string }> = [];
+    let totalImageBytes = validatedPrimaryImage?.byteLength || 0;
+    if (Array.isArray(recentFrames)) {
+      for (const f of recentFrames.slice(-5)) {
+        if (!f || typeof f.imageBase64 !== 'string' || typeof f.secondsAgo !== 'number') continue;
+        const checked = validateImagePayload(f.imageBase64);
+        if (checked.ok === false) {
+          res.status(checked.status).json({ error: checked.error, code: checked.code });
+          return;
+        }
+        totalImageBytes += checked.byteLength;
+        if (totalImageBytes > MAX_IMAGE_BYTES * 2) {
+          res.status(413).json({
+            error: 'Combined image payload exceeds the allowed size limit.',
+            code: 'payload_too_large',
+          });
+          return;
+        }
+        sanitizedMemoryFrames.push({
+          base64: checked.base64,
+          mimeType: checked.mimeType,
+          secondsAgo: f.secondsAgo,
+          narration: typeof f.narration === 'string' ? f.narration : undefined,
+        });
+      }
+    }
 
     const parts: any[] = [];
     if (sanitizedMemoryFrames.length > 0) {
@@ -422,7 +523,6 @@ apiRouter.post('/gemini/question', async (req: Request, res: Response) => {
         text: 'Recent earlier camera frames (chronological visual memory, oldest to newest):',
       });
       for (const frame of sanitizedMemoryFrames) {
-        const mimeType = frame.imageBase64.startsWith('iVBOR') ? 'image/png' : 'image/jpeg';
         const note =
           typeof frame.narration === 'string' && frame.narration.trim()
             ? ` — previously noted: "${frame.narration.trim()}"`
@@ -430,31 +530,30 @@ apiRouter.post('/gemini/question', async (req: Request, res: Response) => {
         parts.push({ text: `[Earlier view, ${Math.max(1, Math.round(frame.secondsAgo))} seconds ago${note}]` });
         parts.push({
           inlineData: {
-            mimeType,
-            data: frame.imageBase64,
+            mimeType: frame.mimeType,
+            data: frame.base64,
           },
         });
       }
     }
 
-    if (imageBase64) {
+    if (validatedPrimaryImage) {
       if (sanitizedMemoryFrames.length > 0) {
         parts.push({ text: '[Current live camera view, right now]' });
       }
-      const mimeType = imageBase64.startsWith('iVBOR') ? 'image/png' : 'image/jpeg';
       parts.push({
         inlineData: {
-          mimeType,
-          data: imageBase64,
+          mimeType: validatedPrimaryImage.mimeType,
+          data: validatedPrimaryImage.base64,
         },
       });
     }
 
-    if (needsAudioTranscription && audioBase64) {
+    if (needsAudioTranscription && cleanAudioBase64) {
       parts.push({
         inlineData: {
           mimeType: 'audio/wav',
-          data: audioBase64,
+          data: cleanAudioBase64,
         },
       });
     }
@@ -524,7 +623,7 @@ ${
       const msg = String(primaryErr?.message || '');
       const canRetryLean =
         sanitizedMemoryFrames.length > 0 &&
-        Boolean(imageBase64) &&
+        Boolean(validatedPrimaryImage) &&
         !clientAbort.signal.aborted &&
         primaryErr?.name !== 'AbortError' &&
         !/api[_\s-]?key|permission_denied|unauthorized|\b401\b|\b403\b/i.test(msg);
@@ -533,20 +632,20 @@ ${
         throw primaryErr;
       }
 
-      console.warn('Retrying /api/gemini/question with live frame only after multi-frame failure:', msg);
+      console.warn('Retrying /api/gemini/question with live frame only after multi-frame failure:', sanitizeErrorMessage(msg));
       const leanParts: any[] = [
         {
           inlineData: {
-            mimeType: imageBase64.startsWith('iVBOR') ? 'image/png' : 'image/jpeg',
-            data: imageBase64,
+            mimeType: validatedPrimaryImage!.mimeType,
+            data: validatedPrimaryImage!.base64,
           },
         },
       ];
-      if (needsAudioTranscription && audioBase64) {
+      if (needsAudioTranscription && cleanAudioBase64) {
         leanParts.push({
           inlineData: {
             mimeType: 'audio/wav',
-            data: audioBase64,
+            data: cleanAudioBase64,
           },
         });
       }
@@ -607,13 +706,23 @@ ${
     });
   } catch (err: any) {
     if (clientAbort.signal.aborted || res.writableEnded) return;
-    console.error('Gemini question answering error:', err);
-    const errMsg = String(err?.message || '');
+    const errMsg = sanitizeErrorMessage(err);
+    console.error('Gemini question answering error:', errMsg);
     const isAuthError =
       /api[_\s-]?key[_\s-]?(invalid|not valid)|permission_denied|unauthorized|\b401\b|\b403\b/i.test(
         errMsg
       );
-    res.status(200).json({
+    const isRateLimit = isGeminiRateLimitError(errMsg);
+    const isTimeout = isGeminiTimeoutError(errMsg);
+    const status = isRateLimit ? 429 : isTimeout ? 504 : 502;
+    const code = isAuthError
+      ? 'auth_error'
+      : isRateLimit
+      ? 'rate_limited'
+      : isTimeout
+      ? 'timeout'
+      : 'gemini_error';
+    res.status(status).json({
       speech: isAuthError
         ? language === 'mr'
           ? 'माझी जेमिनी एपीआई की काम करत नाही आहे. कृपया तुमची की तपासा.'
@@ -626,7 +735,147 @@ ${
           ? 'माफ़ कीजिए, मैं अभी देख नहीं पा रही हूँ। कृपया दोबारा पूछें।'
           : "Sorry, I couldn't see that clearly right now. Please ask again.",
       language,
-      error: err?.message || 'Gemini error',
+      code,
+      error: errMsg || 'Gemini error',
+    });
+  } finally {
+    res.off('close', onClientClose);
+  }
+});
+
+const READ_SYSTEM_INSTRUCTION = `You extract structured fields from printed items in India (Indian rupee banknotes, medicine strips or boxes, packaged food labels, and simple bills).
+Return STRICT JSON ONLY matching:
+{"category":"currency"|"medicine"|"food_label"|"bill"|"other"|"unknown","fields":{"name?":string,"denomination?":number,"expiry_raw?":string,"mrp?":number,"amount?":number,"due_date?":string},"confidence":0..1,"needs_reframe":boolean,"reframe_hint?":string}
+Rules:
+- Extract factual visible fields only. Do NOT produce conversational sentences or spoken prose.
+- Never invent or guess unreadable text, numbers, expiry dates, or denominations.
+- Never give medical advice or dosage instructions.
+- For Indian rupee notes, set category "currency" and numeric denomination (10, 20, 50, 100, 200, 500, or 2000).
+- For medicine strips/boxes, set category "medicine", short brand/medicine name, expiry_raw verbatim as printed, and numeric mrp if clearly legible.
+- For packaged food, set category "food_label", product name, expiry_raw verbatim, and numeric mrp if visible.
+- For bills/receipts, set category "bill", biller/store name, numeric total amount, and due_date if visible.
+- If blurry, dark, cropped, or glare obscures key fields, set needs_reframe true, confidence below 0.5, and a short code in reframe_hint (such as "blurry", "too_close", "too_far", "dark", "glare", or "cropped").`;
+
+// Printed-text / currency / label structured extraction endpoint
+apiRouter.post('/gemini/read', async (req: Request, res: Response) => {
+  const clientAbort = new AbortController();
+  const onClientClose = () => {
+    if (!res.writableEnded) {
+      clientAbort.abort(new DOMException('Client disconnected', 'AbortError'));
+    }
+  };
+  res.on('close', onClientClose);
+
+  try {
+    const { imageBase64, language: rawLanguage = 'en', lowConfidence = false } = req.body || {};
+    const reqLanguage = normalizeLang(rawLanguage, 'en');
+    const validatedImage = validateImagePayload(imageBase64);
+    if (validatedImage.ok === false) {
+      res.status(validatedImage.status).json({
+        error: validatedImage.error,
+        code: validatedImage.code,
+      });
+      return;
+    }
+
+    const resolvedGemini = resolveRequestKey(
+      req.headers['x-gemini-api-key'],
+      getGeminiKey()
+    );
+    const apiKey = resolvedGemini.value;
+    if (!apiKey) {
+      res.status(200).json({
+        category: 'unknown',
+        fields: {},
+        confidence: 0,
+        needs_reframe: true,
+        reframe_hint: 'missing_api_key',
+        code: 'keys_not_set',
+        error: 'Live AI keys not set',
+      });
+      return;
+    }
+
+    const ai = getGenAIClient(apiKey);
+    const mimeType = validatedImage.mimeType;
+    const lowConfidenceNote = lowConfidence
+      ? ' Note: device quality check flagged this capture as low-confidence; keep confidence low and set needs_reframe true if text is blurry or unclear.'
+      : '';
+
+    const response = await generateContentWithFallback(
+      ai,
+      {
+        contents: [
+          {
+            role: 'user',
+            parts: [
+              {
+                inlineData: {
+                  mimeType,
+                  data: validatedImage.base64,
+                },
+              },
+              {
+                text: `Extract printed item fields as strict JSON. Requested user language context: ${reqLanguage}.${lowConfidenceNote}`,
+              },
+            ],
+          },
+        ],
+        config: {
+          systemInstruction: READ_SYSTEM_INSTRUCTION,
+          responseMimeType: 'application/json',
+          responseSchema: {
+            type: Type.OBJECT,
+            properties: {
+              category: { type: Type.STRING },
+              fields: {
+                type: Type.OBJECT,
+                properties: {
+                  name: { type: Type.STRING },
+                  denomination: { type: Type.NUMBER },
+                  expiry_raw: { type: Type.STRING },
+                  mrp: { type: Type.NUMBER },
+                  amount: { type: Type.NUMBER },
+                  due_date: { type: Type.STRING },
+                },
+              },
+              confidence: { type: Type.NUMBER },
+              needs_reframe: { type: Type.BOOLEAN },
+              reframe_hint: { type: Type.STRING },
+            },
+            required: ['category', 'fields', 'confidence', 'needs_reframe'],
+          },
+        },
+      },
+      {
+        totalBudgetMs: 22000,
+        attemptTimeoutMs: 14000,
+        hedgeDelayMs: 2200,
+        models: QUESTION_MODELS,
+        hedge: true,
+        cacheKey: 'question',
+        signal: clientAbort.signal,
+      }
+    );
+
+    if (res.writableEnded || clientAbort.signal.aborted) return;
+
+    res.json(parseReadModelResponse(response.text));
+  } catch (err: any) {
+    if (clientAbort.signal.aborted || res.writableEnded) return;
+    const safeMsg = sanitizeErrorMessage(err);
+    console.warn('Gemini read extraction error:', safeMsg);
+    const isRateLimit = isGeminiRateLimitError(safeMsg);
+    const isTimeout = isGeminiTimeoutError(safeMsg);
+    const status = isRateLimit ? 429 : isTimeout ? 504 : 502;
+    res.status(status).json({
+      category: 'unknown',
+      fields: {},
+      confidence: 0,
+      needs_reframe: true,
+      reframe_hint: 'unreadable',
+      code: isRateLimit ? 'rate_limited' : isTimeout ? 'timeout' : 'gemini_error',
+      error: safeMsg || 'Gemini read error',
     });
   } finally {
     res.off('close', onClientClose);
@@ -652,15 +901,19 @@ apiRouter.post('/gnani/stt', async (req: Request, res: Response) => {
     }
 
     const { audioBase64, language: rawLanguage } = req.body || {};
-    if (!audioBase64) {
-      res.status(400).json({ error: 'audioBase64 is required' });
+    const audioValidation = validateAudioBase64(audioBase64);
+    if (audioValidation.ok === false) {
+      res.status(audioValidation.status).json({
+        error: audioValidation.error,
+        code: audioValidation.code,
+      });
       return;
     }
 
     const sttLanguageHint = normalizeLang(rawLanguage, 'en');
     const sttLanguageCode =
       sttLanguageHint === 'mr' ? 'mr-IN,hi-IN,en-IN' : 'hi-IN,en-IN,mr-IN';
-    const audioBuffer = Buffer.from(audioBase64, 'base64');
+    const audioBuffer = audioValidation.buffer;
 
     const result = await gnaniServerQueue.enqueue(async (queueSignal) => {
       const deadlineAt = Date.now() + 16000;
@@ -674,7 +927,7 @@ apiRouter.post('/gnani/stt', async (req: Request, res: Response) => {
         if (remaining <= 500) break;
 
         const formData = new FormData();
-        formData.append('audio_file', new Blob([audioBuffer], { type: 'audio/wav' }), 'speech.wav');
+        formData.append('audio_file', new Blob([new Uint8Array(audioBuffer)], { type: 'audio/wav' }), 'speech.wav');
         formData.append('model', 'prisma-v3.0');
         formData.append('language_code', activeLanguageCode);
         formData.append('format', 'codemix');
@@ -871,8 +1124,8 @@ apiRouter.post('/gnani/tts', async (req: Request, res: Response) => {
     res.send(result.buffer);
   } catch (err: any) {
     if (clientAbort.signal.aborted || res.writableEnded) return;
-    console.error('Gnani TTS proxy error:', err?.message || err);
-    res.status(504).json({ error: err?.message || 'Gnani TTS proxy timed out' });
+    console.error('Gnani TTS proxy error:', sanitizeErrorMessage(err));
+    res.status(504).json({ error: sanitizeErrorMessage(err) || 'Gnani TTS proxy timed out' });
   } finally {
     res.off('close', onClientClose);
   }
@@ -881,6 +1134,31 @@ apiRouter.post('/gnani/tts', async (req: Request, res: Response) => {
 // Mount router on /api and root (supports direct and rewritten requests on Vercel)
 app.use('/api', apiRouter);
 app.use(apiRouter);
+
+// Return clean JSON on Express body-parser size/syntax errors instead of HTML stack pages
+app.use((err: any, _req: Request, res: Response, next: (err?: any) => void) => {
+  if (!err || res.headersSent) {
+    next(err);
+    return;
+  }
+  if (err.type === 'entity.too.large' || err.status === 413) {
+    res.status(413).json({
+      error: 'Request payload exceeds the maximum allowed size.',
+      code: 'payload_too_large',
+    });
+    return;
+  }
+  if (err.type === 'entity.parse.failed' || err.status === 400) {
+    res.status(400).json({
+      error: 'Malformed JSON payload.',
+      code: 'invalid_json',
+    });
+    return;
+  }
+  next(err);
+});
+
+export { apiRateLimiter };
 
 /**
  * Wraps the Express app for explicit Vercel Serverless Function files (e.g. api/gnani/tts.ts),

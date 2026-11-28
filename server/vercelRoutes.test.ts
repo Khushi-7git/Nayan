@@ -5,6 +5,7 @@ import configHandler from '../api/config';
 import healthHandler from '../api/health';
 import sceneHandler from '../api/gemini/scene';
 import questionHandler from '../api/gemini/question';
+import readHandler from '../api/gemini/read';
 import sttHandler from '../api/gnani/stt';
 import ttsHandler from '../api/gnani/tts';
 
@@ -134,4 +135,14 @@ test('explicit Vercel API routes resolve both /api/* and stripped "/" paths with
   });
   assert.equal(questionStripped.status, 200);
   assert.match(questionStripped.body, /Please ask a question/);
+
+  // /api/gemini/read with missing imageBase64 -> 400 (proves route matched, NOT 404)
+  const readStripped = await invokeHandler(readHandler, {
+    method: 'POST',
+    url: '/',
+    headers: { 'content-type': 'application/json' },
+    preParsedBody: {},
+  });
+  assert.equal(readStripped.status, 400);
+  assert.match(readStripped.body, /imageBase64 is required/);
 });
