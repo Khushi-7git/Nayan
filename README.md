@@ -1,251 +1,273 @@
 <div align="center">
 
 # 👁️ Nayan
+<img width="1241" height="727" alt="image" src="https://github.com/user-attachments/assets/69a0cfdf-c927-4c13-a9d0-22886e52e6bd" />
 
-### A hands-free, voice-first camera guide for blind and low-vision users in India — in English, Hindi, and Marathi.
 
-Point your phone ahead and walk, or hold up a rupee note, medicine strip, food label, or bill and say **"Read this"**. Nayan warns about hazards first, remembers what the camera saw moments ago, reads printed items aloud with expiry checks, and degrades gracefully with zero API keys, no camera, or offline connectivity.
 
-[![Pitch](./PITCH.md)](./PITCH.md)
-[![Demo Mode](#demo-mode--keyless-boot)](./README.md#demo-mode--keyless-boot)
+### Say one sentence. Nayan sees, reads and guides you aloud, in English, Hindi and Marathi.
 
-![Tests](https://img.shields.io/badge/tests-109%20passing-brightgreen)
-![TypeScript](https://img.shields.io/badge/TypeScript-3178c6)
-![React](https://img.shields.io/badge/React-19-61dafb)
-![Docker](https://img.shields.io/badge/Docker-ready-2496ED)
-![Languages](https://img.shields.io/badge/voice-EN%20%C2%B7%20%E0%A4%B9%E0%A4%BF%E0%A4%82%20%C2%B7%20%E0%A4%AE-orange)
+A hands-free, voice-first camera assistant for blind and low-vision people in India. Point your phone at a ₹ note, a medicine strip or a food label and just ask. No menus, no tapping through screens.
+
+![Voice](https://img.shields.io/badge/voice-EN%20%C2%B7%20%E0%A4%B9%E0%A4%BF%E0%A4%82%20%C2%B7%20%E0%A4%AE-orange)
+![Docker](https://img.shields.io/badge/run-docker%20compose%20up-2496ED)
+![Keys](https://img.shields.io/badge/API%20keys-optional-2ea44f)
 ![License](https://img.shields.io/badge/license-Apache%202.0-lightgrey)
 
-**Voice by Gnani Prisma v3.0 & Timbre v3.0 (Shivani) · Vision & Reasoning by Google Gemini · Single-command Docker & Keyless Demo Mode ready**
+**Hackathon theme:** Everyday access for all  ·  **Core flow:** *"Read this"*  ·  **Built by voice** with [Wispr Flow](#built-by-voice-how-we-used-wispr-flow)
 
-**[Try it in 30 seconds](#try-it-in-30-seconds)** · **[Demo Mode & resilience](#demo-mode--keyless-boot)** · **[Engineering deep dive](#engineering-deep-dive)** · **[Run locally](#run-it-locally)**
+[Quick start](#quick-start-no-keys-needed) · [Try it in 60 seconds](#try-it-in-60-seconds) · [How it works](#how-it-works) · [Fallbacks](#fallbacks-when-things-fail) · [Dependencies](#what-it-depends-on)
+
+<!-- TODO: add links -->
+**Demo video:** `<YouTube link>`  ·  **Live app (optional):** `<live link>`
 
 </div>
 
 ---
 
-## Project status
+## The problem
 
-Nayan is runnable end-to-end both **with live AI keys** (Express + Gemini Vision + Gnani STT/TTS) and **completely keyless** (`docker compose up --build` or `http://localhost:3000/?demo=1`) via a built-in Demo Mode and multi-layer browser/server fallbacks:
+Today, a blind or low-vision person who wants to know "which note is this?" or "when does this medicine expire?" has two options: ask a sighted person, or open an app and tap through menus and channels with a screen reader. Both are slow, and the second is hard when your hands are full or the app is not in your language.
 
-- **Core live loop:** Hazard-first proactive narration (`450 ms` frame diff loop), short-term visual memory (`VisualFrameMemory`), true `requestToken` barge-in, trilingual speech normalization, and per-turn language lock (`en`, `hi`, `mr`).
-- **"Read this" printed-item assistant:** Voice-triggered capture for Indian rupee notes (`₹10`–`₹2000`), medicine strips/boxes (with `parseExpiry` date verification against the device clock), packaged food labels, and simple bills—backed by on-device image quality checks (`blurry` / `too_dark` / `too_bright` spoken guidance) before calling the server.
-- **Keyless boot & Demo Mode:** Automatically enabled when `GEMINI_API_KEY` is omitted or offline, or explicitly via `?demo=1`. Includes 5 offline-ready samples in `public/demo/manifest.json` running through the same validation, expiry parsing, follow-up Q&A, speech synthesis, and caption pipeline without calling Gemini or Gnani routes.
-- **Resilience & hardening:** 15 s Gemini abort timeouts + second-model fallback, `window.speechSynthesis` + caption fallback when Gnani is missing/unavailable, browser `SpeechRecognition` + suggested chips + typed question bar when mic/STT fails, photo upload fallback (`<= 2 MB`) when camera is blocked, and per-IP rate limiting + MIME/magic-byte image validation on the backend.
-- **Verification:** `109` passing `node:test` unit tests (`npm test`), clean TypeScript check (`npm run lint`), clean production Vite build (`npm run build`), and Chromium end-to-end verification in Demo Mode and keyless boot.
+## The solution
+
+Nayan replaces the menus with **one spoken sentence**.
+
+> **"Read this."**  →  Nayan guides the camera, reads the item, checks it, and answers aloud in the language you spoke.
+
+- **Rupee notes:** "Yeh kaunsa note hai?" → "This is a ₹500 note."
+- **Medicine strips and packs:** the name and expiry date are read out, and the app checks the date itself: *valid* or *expired*.
+- **Food labels and simple bills:** MRP, amounts and due dates.
+- **Follow-ups without re-scanning:** "Aur expiry kab hai?" works from the last read.
+
+### Everyday tasks, hands-free
+
+Beyond reading labels, Nayan is a voice helper for daily activities. Making a cup of coffee? Ask *"Where is the cup?"* or *"Is the coffee jar in front of me?"* and Nayan describes what the camera sees and tells you which way to move ("about two steps to your left"), so you can find the cup, the coffee and the kettle by voice.
+
+> Everyday-task help runs on the live camera Q&A and short-term visual memory (it remembers what the camera saw in the last two minutes, so you can ask *"Where did I see the kettle?"*). Nayan describes and locates things; it does not control appliances. It is an aid, not a safety system. Do not rely on it around heat, knives or other hazards.
 
 ---
 
-## Why this exists
+## Quick start (no keys needed)
 
-Most accessibility apps for blind and low-vision users are designed for sighted interaction. In India, they often fall short in four ways:
+Requirements: [Docker Desktop](https://www.docker.com/products/docker-desktop/).
 
-| Gap | What it looks like in practice |
+```bash
+git clone <your-repo-url>
+cd <your-repo>
+docker compose up --build
+```
+
+Then open **http://localhost:3000** in Chrome or Edge.
+
+- Use `localhost`, not `0.0.0.0` or a LAN IP. Browsers only allow camera and microphone on `localhost` or HTTPS.
+- **No API keys and no `.env` file are needed.** Without keys, Nayan starts in **Demo Mode** (sample results, clearly labelled).
+- Stop with `Ctrl+C`, then `docker compose down`.
+
+### Optional: enable live AI
+
+Live camera understanding uses Google Gemini; premium Indian-language voice uses Gnani. Both are optional.
+
+```bash
+cp .env.example .env      # then add your own keys
+docker compose up --build
+```
+
+| Variable | Required | Purpose |
+| :-- | :-- | :-- |
+| `GEMINI_API_KEY` | No | Live vision: reading items, scene narration, visual Q&A |
+| `GNANI_API_KEY` | No | Gnani Prisma speech-to-text and Timbre voice. Falls back to browser speech |
+| `RATE_LIMIT_PER_MIN` | No | Per-IP request limit per minute (see `.env.example` for the default) |
+
+Placeholder values from `.env.example` are treated as "not set". Keys are only ever used on the server and never sent to the browser. You can also paste your own keys into the collapsed **Manual API keys** box in the app (stored in your browser only).
+
+---
+
+## Try it in 60 seconds
+
+1. Run the quick start above and open http://localhost:3000.
+2. A banner says live keys are not set. Tap **Try demo**.
+3. Tap the **₹500 note** sample (or say *"Yeh kaunsa note hai?"*). Nayan answers aloud and shows captions.
+4. Tap the **expired medicine** sample and ask for the expiry. The app says it is expired, computed from the date by code, not guessed by the model.
+5. Switch **EN / हिं / म** in the header. Answers follow your language.
+
+With keys and a camera, say *"Read this"* while pointing at a real note or strip. If the picture is blurry or dark, Nayan tells you how to adjust ("thoda peeche jaaiye", "roshni kam hai").
+
+---
+
+## What's new 
+
+This round turns the earlier voice camera guide into a focused, testable "Read this" flow and makes it runnable by anyone with one command.
+
+| Area | What was built | Where |
+| :-- | :-- | :-- |
+| One-command packaging | Dockerfile, `docker-compose.yml`, `.dockerignore`, health check | `Dockerfile`, `docker-compose.yml`, `api/health.ts` |
+| Keyless boot | App starts with no keys; no futile API polling; status banner | `src/services/keyStatus.ts`, `src/App.tsx` |
+| **Read this** flow | High-res still capture, intent detection (EN/HI/MR/Hinglish), strict-JSON read endpoint | `src/services/readFlow.ts`, `server/readResponse.ts`, `api/gemini/read.ts` |
+| Checks done in code | Currency whitelist, expiry parsing, confidence gating, pharmacist reminder | `server/readResponse.ts`, `src/services/readFlow.ts` |
+| Voice-guided framing | On-device blur/brightness check and spoken camera guidance | `src/vision/quality.ts`, `src/vision/guidedCapture.ts` |
+| Demo Mode | Sample items with labelled demo results, no API calls | `src/demo/demoMode.ts`, `public/demo/manifest.json` |
+| Fallback layer | Browser speech, photo upload, suggested-question chips, offline switch | `src/audio/speechFallback.ts`, `src/services/resilience.ts` |
+| Server protections | Per-IP rate limit, 2 MB image cap, MIME and magic-byte validation | `server/security.ts` |
+
+The earlier base (voice capture with barge-in, Gnani clients, hazard-first narration, visual memory) was built before this round and is reused.
+
+---
+
+## Built by voice: how we used Wispr Flow
+
+Nayan is a voice-first product, so we built it voice-first too. We used **[Wispr Flow](https://wisprflow.ai)** to dictate our prompts to **Claude** instead of typing them: speaking the problem, the constraints and the acceptance checks, and letting Claude turn them into staged build prompts and reviews.
+
+**Our workflow**
+
+1. **Speak the brief.** We dictated the goal, the hackathon rules and what we wanted to avoid, in natural speech.
+2. **Claude plans and judges.** Claude evaluated the idea like a hackathon judge, proposed the "Read this" flow, and wrote staged prompts (Docker and keyless boot, Read flow, guided framing, fallbacks and Demo Mode, docs).
+3. **Build in stages.** Each staged prompt was run in an AI coding tool (Google AI Studio for the implementation, Codex for a codebase audit), and the results were checked against the checklist.
+4. **Verify ourselves.** We ran lint, tests, the Docker build and the browser checks on our own machines before moving on.
+
+**What Wispr Flow contributed**
+
+- Long, detailed prompts took minutes to speak instead of much longer to type, which mattered under a three-day deadline.
+- `<e.g. we dictated in Hinglish and it handled the mixing of Hindi and English words>`
+- `<e.g. roughly N prompts, or N% of our prompts, were dictated this way>`
+- It matched the product's own idea: **voice instead of typing and menus**. We experienced the same benefit our users do.
+
+> Wispr Flow is a separate product by its makers; Nayan is not affiliated with or endorsed by them.
+
+---
+
+## Team contributions
+
+| Who | Contribution |
 | :-- | :-- |
-| **Menu-heavy, reactive UX** | Users have to locate buttons and trigger scans instead of receiving eyes-free, proactive alerts. |
-| **Visual amnesia** | Describing only the current frame means doors, stairs, or personal items disappear as soon as the camera pans away. |
-| **Printed label friction** | Checking currency denominations or medicine expiry dates requires steady framing, legible lighting, and clear verification—not noisy hallucinations. |
-| **Weak Indian-language voice** | Hindi, Marathi, Indian English, and code-mixed speech (*"मेरे सामने table पर क्या है?"* or *"expiry kab hai?"*) break generic voice stacks. |
+| `Khushi Kumari ` | `backend development, documentation ` |
+| `Jagmeet Singh` | ` frontend development,UI theme` |
 
-Nayan (नयन, *"eyes / sight"*) solves these on a single high-contrast screen where the whole screen acts as the control.
-
----
-
-## What it does
-
-- **Hazard-first scene guidance.** Stairs, drops, vehicles, wet floors, and obstacles are spoken first and trigger haptic vibration; routine narration follows.
-- **"Read this" with guided framing.** Ask *"Read this"*, *"What note is this?"*, *"Expiry kab hai?"*, or *"वाचून दाखव"* to identify Indian currency notes, medicines (valid vs. expired), food labels, or bills. On-device sharpness and luminance checks guide framing (*"hold steady"*, *"move into better light"*) before capturing a high-res still.
-- **Deterministic code validation.** Currency notes are restricted to valid Indian denominations (`10`, `20`, `50`, `100`, `200`, `500`, `2000`), expiry strings (`EXP 08/2026`, `08/26`, `AUG 2026`, etc.) are parsed and compared against the current device date in code, and low-confidence reads carry explicit confirmation prompts.
-- **Short-term visual memory.** Ask *"Where did I see my keys?"* or *"पायऱ्या कुठे होत्या?"* and Nayan searches recent distinct keyframes with timestamps.
-- **Trilingual, code-mixed voice with language lock.** English, Hindi, Marathi, and Hinglish questions are matched per turn so responses do not drift into another language.
-- **True barge-in & Quiet mode.** Talk or tap at any time to stop TTS playback and cancel stale requests immediately via a monotonic `requestToken`. Double-tap anywhere to silence proactive narration while keeping Q&A active.
-
----
-
-## Try it in 30 seconds
-
-Open **<http://localhost:3000>** (with Docker or `npm run dev`), or jump directly into **<http://localhost:3000/?demo=1>** for an instant keyless walkthrough:
-
-1. **Try Demo Mode (no keys or camera required):**
-   - Tap **Try demo** on a keyless start screen (or open `/?demo=1`).
-   - Tap any of the five sample cards (**₹500 Note**, **₹100 Note**, **Medicine Strip (Valid)**, **Medicine Strip (Expired)**, **Packaged Food Label**) to hear spoken output and read high-contrast captions.
-   - Ask follow-up questions via the suggested chips (e.g., **Check expiry**) or the text box (e.g., *"What is the price?"*).
-2. **Try Live Mode (camera + microphone):**
-   - Allow Camera and Microphone on `http://localhost:3000` (or HTTPS). Add `?autostart=1` to skip the start screen.
-   - Switch **EN / हिं / म** in the top-right header, test barge-in mid-sentence, say *"Read this"* in front of a medicine strip or note, or double-tap for **Quiet mode**.
-3. **Upload a photo when camera isn't available:**
-   - Use **Upload a photo** in Demo Mode or whenever live camera hardware is denied/unavailable to test printed-item reading with an image file (`JPEG`/`PNG`/`WebP`, up to 2 MB).
-
----
-
-## Demo Mode & keyless boot
-
-Nayan never pretends canned results are live AI, and never exposes or requires API keys to launch:
-
-- **Auto-detection via `GET /api/health`:** Reports `{ status: "ok", hasGeminiKey, hasGnaniKey, demoMode }` with zero secrets.
-- **Keyless behavior:** When `GEMINI_API_KEY` is missing, the client displays *"Live AI keys not set. Demo mode available."* with a **Try demo** entry point and disables the `450 ms` scene-polling loop so there are no error storms.
-- **Explicit sample badge:** Demo sessions display a high-contrast **DEMO MODE: sample results** badge in English, Hindi, or Marathi.
-- **Zero live AI calls in Demo Mode:** Running samples or follow-ups in Demo Mode makes **zero** requests to `/api/gemini/*` or `/api/gnani/*` and flows through the exact same `validateReadResult` (`parseExpiry`, denomination validation, confidence gating) + `formatReadSpeech` + `AudioPlayerService` pipeline.
-- **Customizing demo photos:** Replace the placeholder SVGs referenced in `public/demo/manifest.json` (`note-500`, `note-100`, `medicine-valid`, `medicine-expired`, `food-label`) without touching application code. *(Note: Hindi and Marathi sample strings in `src/demo/demoMode.ts` carry `TODO` comments for native proofreading.)*
+**AI assistance, disclosed:** Claude (planning, evaluation, prompts and review), Google AI Studio and Gemini (implementation), Codex (codebase audit), and Wispr Flow (voice dictation of prompts). All outputs were reviewed and tested by the team. 
 
 ---
 
 ## How it works
 
-```text
+```
 Browser (React 19 + Vite + Tailwind CSS v4)
- ├── AudioCaptureService  → AudioWorklet VAD, 400 ms pre-roll buffer, 16 kHz WAV, SpeechRecognition fallback
- ├── VisionTracker        → 32×24 thumbnail differ (450 ms) + VisualFrameMemory + still capture (~1280px)
- ├── GuidedCapture        → 96×72 grayscale assessFrame quality loop + 3 s throttled spoken guidance
- ├── AudioPlayerService   → Gnani MP3 playback, priority serial queue, window.speechSynthesis fallback
- ├── DemoMode             → public/demo/manifest.json + local validation/formatting (zero external AI calls)
- └── Assistant FSM        → IDLE → OBSERVING ↔ LISTENING → TRANSCRIBING → THINKING → SPEAKING / QUIET
+ ├── AudioCapture        → AudioWorklet VAD, 400 ms pre-roll, 16 kHz WAV, echo gating
+ ├── Vision              → live thumbnail loop, 1280px still for reading, on-device quality check
+ ├── Read flow           → intent detection → guided capture → validated result → spoken answer
+ ├── Demo Mode           → labelled samples, no network
+ └── Assistant state machine (barge-in invalidates all in-flight work)
         │
-        ▼  /api/*  (Express locally / in Docker, serverless handlers in /api)
- ├── POST /api/gnani/stt        → Gnani Prisma v3.0   (code-mixed speech-to-text)
- ├── POST /api/gnani/tts        → Gnani Timbre v3.0   (Shivani voice, MP3)
- ├── POST /api/gemini/scene     → Gemini Vision       (proactive, hazard-first JSON narration)
- ├── POST /api/gemini/question  → Gemini Vision       (Q&A + frame memory + language lock)
- ├── POST /api/gemini/read      → Gemini Vision       (structured JSON extraction for printed items)
- ├── GET  /api/health           → Non-secret key & demo-mode boot status
- └── GET  /api/config           → Non-secret runtime diagnostics
+        ▼  /api/*  (Express in Docker, serverless handlers on Vercel)
+ ├── POST /api/gemini/read      → structured JSON (category, fields, confidence)
+ ├── POST /api/gemini/scene     → proactive narration
+ ├── POST /api/gemini/question  → visual Q&A with short-term memory
+ ├── POST /api/gnani/stt | tts  → Gnani Prisma / Timbre
+ └── GET  /api/health           → non-secret status, used by the Docker health check
 ```
 
-API keys remain server-side when configured via environment variables (or optional manual headers on self-hosted/preview diagnostics). Logs and error responses sanitize secrets, transcripts, and image payloads.
+**Design choices that matter**
 
-### The assistant state machine
-
-Every turn runs through a deterministic finite state machine (`src/state/machine.ts`):
-
-| State | Meaning |
-| :-- | :-- |
-| `IDLE` | Waiting for the user to start or enter Demo Mode. |
-| `OBSERVING` | Watching for meaningful scene changes (paused in keyless/demo mode). |
-| `LISTENING` | Capturing voice input via VAD, tap, or browser `SpeechRecognition`. |
-| `TRANSCRIBING` | Sending recorded audio to Gnani Prisma STT. |
-| `THINKING` | Running Gemini Vision / `"Read this"` validation / Demo sample lookup. |
-| `SPEAKING` | Playing Gnani TTS or `window.speechSynthesis` with live captions. |
-| `QUIET` | Proactive narration silenced; Q&A and `"Read this"` remain available. |
+- **The model does not decide the facts that matter.** It returns structured fields. Code validates the currency denomination against a whitelist, parses the expiry date, compares it with today's date and builds the spoken sentence in your language.
+- **It says when it is unsure.** Low confidence means it asks you to retake instead of guessing. Medicine answers always remind you to confirm with a pharmacist.
+- **Language never drifts.** The reply language is locked to the language you spoke, every turn.
+- **Interruptible.** Talk over Nayan at any time. Speech stops and stale requests are cancelled.
 
 ---
 
-## Engineering deep dive
+## Fallbacks: when things fail
 
-| Problem | Solution | Where |
+| If this fails | Nayan does this |
+| :-- | :-- |
+| No Gemini key | Starts in Demo Mode with clearly labelled sample results |
+| Gemini slow, error or rate-limited | Tries a second model, then speaks a short retry message |
+| No Gnani key or Gnani error | Uses browser speech and always shows captions |
+| Speech recognition fails or microphone denied | Browser speech recognition, then suggested-question chips and a text box |
+| Camera denied, missing or opened from a non-secure address | Photo upload and demo images |
+| Offline | Spoken notice and Demo Mode |
+| Abuse or too many requests | Per-IP rate limit and friendly messages |
+
+---
+
+## What it depends on
+
+| Dependency | Used for | If it becomes costly or stops |
 | :-- | :-- | :-- |
-| **Blurry or dark shots waste vision calls during "Read this"** | Downscaled `96×72` grayscale Laplacian sharpness & luminance check (`assessFrame`) loops every `~300 ms` until stable (`~600 ms`), speaking at most 1 short cue per `3 s` (`<= 3` prompts / `~12 s`) and skipping simulated streams. | `src/vision/quality.ts` · `guidedCapture.ts` |
-| **LLMs hallucinate rupee values & medicine expiry dates** | Model extracts structured fields only (`currency`, `medicine`, `food_label`, `bill`); deterministic TypeScript code validates denominations, parses dates via `parseExpiry`, compares against device date, and builds final spoken text. | `server/readResponse.ts` · `src/services/readFlow.ts` |
-| **Gnani single-active-request limits & barge-in races** | Serial queues on client and server, priority preemption (hazards > Q&A > camera guidance), `450 ms` abort cooldown, and exponential backoff on `429`. | `src/services/gnani.ts` · `server/gnaniConcurrency.ts` |
-| **Hands-free VAD clips the first syllable** | Custom `AudioWorklet` with a **400 ms circular pre-roll buffer**, adaptive noise floor, `16 kHz` PCM WAV encoding, and non-fatal fallback if mic permission is denied. | `src/audio/capture.ts` · `vad.ts` · `wav.ts` |
-| **TTS hears itself & numbers sound robotic** | Post-playback echo suppression + overlap echo detector; trilingual normalizer converts digits/decimals into natural words (English, Hindi *दशमलव*, Marathi *दशांश*). | `src/services/sanitize.ts` · `src/audio/player.ts` |
-| **No keys, offline, or hardware denied breaks first-run demos** | Unified fallback layer covers missing keys, `15 s` Gemini timeouts / `429`, Gnani errors, mic denial, camera block (`upload photo`), and `offline` events. | `src/services/resilience.ts` · `src/demo/demoMode.ts` |
-| **Server abuse & malformed uploads** | Per-IP `RateLimiter` (`429` + `Retry-After`), `~2 MB` payload limit (`413`), strict MIME (`jpeg`/`png`/`webp`) + base64 + magic-byte validation (`400`), and secret redaction. | `server/security.ts` · `server/app.ts` |
+| Google Gemini | Live vision and reading | Second model fallback, per-IP rate limit, only call when the scene changes or the user asks; Demo Mode remains |
+| Gnani Prisma and Timbre | Indian-language speech-to-text and voice | Browser speech and captions take over automatically |
+| Browser speech APIs | Fallback voice and recognition | Chips, text box and captions |
+| Docker, Node, React | Packaging and app | Standard open-source tooling |
+
+Cost control: keys live on the server, requests are rate-limited, images are capped at 2 MB, and the live camera loop calls the model only when the scene changes meaningfully.
 
 ---
 
-## Tech stack
+## Who it is for
 
-| Layer | Tools |
-| :-- | :-- |
-| **Frontend** | React 19, Vite, Tailwind CSS v4, Motion, Lucide |
-| **Voice** | Gnani Prisma v3.0 (STT), Gnani Timbre v3.0 / Shivani (TTS), Web Audio `AudioWorklet`, Web `speechSynthesis` & `SpeechRecognition` fallbacks |
-| **Vision & reasoning** | Google Gemini (`@google/genai`) with hedged two-model fallback (`gemini-3.1-flash-lite`, `gemini-4-hydrogen`) + on-device quality analysis |
-| **Backend** | Express (`server.ts` / `server/app.ts`) + serverless route handlers (`/api/*`) |
-| **Containers & QA** | Docker (`node:22-slim`), Docker Compose, TypeScript, `node:test` via `tsx` |
+- **Blind and low-vision people** who want eyes-free help in their own language.
+- **Family members and caregivers** supporting independent living.
+- **Anyone with their hands full** who wants to ask instead of tap.
+
+<!-- TODO: add a sourced figure for the number of blind and low-vision people in India (for example from WHO or the National Programme for Control of Blindness) and cite it here. -->
+
+## Launch plan
+
+1. **Pilot** with blind schools and NGOs in Pune and Maharashtra (Hindi and Marathi first), collecting feedback on pacing and wording.
+2. **Install without an app store:** web app that works in the browser on any Android phone, shareable by link.
+3. **Grow** through NGOs, rehabilitation centres and community accessibility groups; free for users.
+4. **Add** more Indian languages and an offline mode once the pilot shows what people use most.
 
 ---
 
-## Run it locally
+## Accessibility
 
-### Option 1: Docker Compose (one command, no `.env` required)
+- Live captions use `aria-live`, high contrast and large text.
+- All buttons are at least 44 px; visible keyboard focus.
+- Whole-screen voice control: tap anywhere to talk; double-tap for Quiet mode.
+- Every spoken message also appears as a caption.
 
-```bash
-docker compose up --build
-```
+## Privacy
 
-Open **<http://localhost:3000>** in your browser (or **<http://localhost:3000/?demo=1>** to jump directly into Demo Mode).
+Camera frames and audio are processed in memory to answer your request. Nayan does not store images or recordings and does not log them. API keys stay on the server.
 
-- No `.env` file or API keys are needed to boot and demo the full reading workflow.
-- Camera and microphone access require a secure context (`http://localhost:3000` or HTTPS — do not use `http://0.0.0.0:3000` in the browser bar).
-- Container healthcheck polls `GET /api/health` automatically on port `3000`.
+## Known limitations
 
-### Option 2: Node.js (local development)
+- Readings can be wrong, especially for small print, glare or curved packaging. Nayan asks you to retake when it is unsure.
+- Hindi and Marathi sample strings in Demo Mode are marked for proofreading by native speakers.
+- Browser speech voices for Hindi and Marathi depend on your device.
+- It has not yet been tested with blind and low-vision users. That is the next step in the pilot.
+- Hazard narration (stairs, vehicles) is a bonus feature from the earlier base and should not be relied on for safety.
 
-**Prerequisites:** Node.js 20+ (22 recommended). API keys are optional.
+---
+
+## Development
 
 ```bash
 npm install --legacy-peer-deps
-# Optional: copy .env.example to .env and add your keys
-npm run dev
+npm run dev      # Express + Vite on http://localhost:3000
+npm run lint     # tsc --noEmit
+npm test         # unit tests (node:test via tsx)
+npm run build    # production build to dist/
 ```
-
-Open **<http://localhost:3000>** (add `?demo=1` for Demo Mode or `?autostart=1` to skip the start screen).
-
-### Environment variables
-
-| Variable | Required | Default / Purpose |
-| :-- | :-- | :-- |
-| `GEMINI_API_KEY` | Optional | Live scene narration, hazard warnings, visual Q&A, and `/api/gemini/read`. Omit for keyless Demo Mode. |
-| `GNANI_API_KEY` | Optional | Gnani Prisma STT and Shivani TTS (`X-API-Key-ID`). Falls back to browser `speechSynthesis` / `SpeechRecognition` if unset. |
-| `RATE_LIMIT_PER_MIN` | Optional | Per-IP request limit per minute for `/api/*` endpoints (default `30`). |
-| `PORT` | Optional | Server port (default `3000`). |
-
-### Scripts
-
-```bash
-npm run dev     # Express + Vite dev server on port 3000
-npm test        # 109 unit tests (src/**/*.test.ts, server/**/*.test.ts)
-npm run lint    # tsc --noEmit
-npm run build   # Production Vite build to dist/
-npm start       # Production Express server (dist/ + /api/*)
-```
-
----
-
-## Project structure
 
 ```text
-├── api/                    # Serverless handlers (health, config, gemini/*, gnani/*)
-├── public/demo/            # Demo Mode manifest.json + 5 labelled sample SVG assets
-├── server/
-│   ├── app.ts              # Express app, routes, and Gnani / Gemini proxy handlers
-│   ├── security.ts         # Per-IP rate limiter, 2 MB & magic-byte image checks, log sanitization
-│   ├── readResponse.ts     # /api/gemini/read schema prompt, defensive JSON parsing, expiry/currency rules
-│   ├── geminiFallback.ts   # Hedged and sequential Gemini fallback with abort signals
-│   ├── gnaniConcurrency.ts # Server-side serial queue and interrupt cooldown
-│   ├── language.ts         # Per-turn language resolution and switch detection
-│   └── configStatus.ts     # Environment and header key diagnostics
+├── api/            Vercel handlers (health, config, gemini/*, gnani/*)
+├── server/         Express routes, Gemini fallback, read validation, security
 ├── src/
-│   ├── audio/              # AudioWorklet VAD, WAV encoder, player, Web speechSynthesis fallback
-│   ├── components/         # Orb visualizer, ConfigDiagnostics, ManualApiKeysBox
-│   ├── demo/               # Demo Mode manifest loader, follow-up QA matcher, sample runners
-│   ├── services/           # Gemini/Gnani clients, readFlow, resilience notices, TTS sanitizer
-│   ├── state/              # Finite state machine and language detector
-│   ├── vision/             # Differ, VisualFrameMemory, still capture, quality check, guidedCapture, camera
-│   └── App.tsx             # Single-screen, voice-first UI with Demo & fallback flows
-├── Dockerfile              # Multi-step node:22-slim image with /api/health HEALTHCHECK
-├── docker-compose.yml      # Single-command service setup on port 3000 (no .env required)
-├── PITCH.md                # One-page solution pitch
-└── .env.example            # Optional environment variable template
+│   ├── audio/      VAD, capture, player, browser speech fallback
+│   ├── demo/       Demo Mode
+│   ├── services/   Gemini, Gnani, read flow, key status, resilience
+│   ├── state/      Assistant state machine and language detection
+│   ├── vision/     Camera, frames, quality check, guided capture
+│   └── App.tsx     Single-screen voice-first app
+├── public/demo/    Sample items and manifest for Demo Mode
+├── Dockerfile · docker-compose.yml · .env.example
 ```
-
----
-
-## Roadmap
-
-- Native proofreading of Hindi and Marathi demo copy and additional regional languages via Gnani
-- Replace placeholder SVGs in `public/demo/` with real captured sample photos
-- On-device lightweight hazard detection for ultra-low-connectivity environments
-- Field testing sessions with blind and low-vision users to refine pacing, phrasing, and verbosity
-
----
 
 ## Credits
 
-Built by Khushi Kumari and Jagmeet Singh .
-
-Voice by **Gnani.ai** (Prisma v3.0 and Timbre v3.0). Vision and reasoning by **Google Gemini**.
+Built by `Khushi Kumari & Jagmeet Singh` for the voice-first hackathon (Round 2), with prompts dictated using Wispr Flow.
+Voice by Gnani.ai (Prisma and Timbre). Vision and reasoning by Google Gemini.
 
 ## License
 
-Licensed under the Apache License, Version 2.0.
+Apache License 2.0.
