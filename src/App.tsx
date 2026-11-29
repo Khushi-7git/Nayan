@@ -85,11 +85,11 @@ import {
 } from './services/resilience';
 
 const GREETING_EN =
-  "Hi, I'm Drishti. Ask me anything anytime, and keep using your cane carefully.";
+  "Hi, I'm Nayan. Ask me anything anytime, and keep using your cane carefully.";
 const GREETING_HI =
-  'नमस्ते, मैं दृष्टि हूँ। कभी भी कुछ भी पूछें, और अपनी छड़ी ध्यान से इस्तेमाल करें।';
+  'नमस्ते, मैं नयन हूँ। कभी भी कुछ भी पूछें, और अपनी छड़ी ध्यान से इस्तेमाल करें।';
 const GREETING_MR =
-  'नमस्कार, मी दृष्टी आहे. कधीही काहीही विचारा, आणि तुमची काठी काळजीपूर्वक वापरा.';
+  'नमस्कार, मी नयन आहे. कधीही काहीही विचारा, आणि तुमची काठी काळजीपूर्वक वापरा.';
 
 const LANGUAGE_OPTIONS: { code: LanguageCode; shortLabel: string; name: string }[] = [
   { code: 'en', shortLabel: 'EN', name: 'English' },
@@ -185,6 +185,8 @@ export default function App() {
 
   // AbortController for in-flight Gemini requests
   const geminiAbortRef = useRef<AbortController | null>(null);
+  // Backoff timestamp when proactive scene narration encounters 429 quota/rate limits
+  const sceneRateLimitUntilRef = useRef<number>(0);
   // Conversation history for context (last 6 turns, shared across scene & Q&A)
   const conversationHistoryRef = useRef<ConversationTurn[]>([]);
   // Last structured Read result in memory for capture-free follow-ups
@@ -264,6 +266,10 @@ export default function App() {
     };
   }, []);
 
+  useEffect(() => {
+    sceneRateLimitUntilRef.current = 0;
+  }, [keysRevision]);
+
   // Keep AudioPlayerService in sync with Gnani key availability and Demo Mode
   // In Demo Mode, never call /api/gnani/tts — always use browser speechSynthesis fallback + captions
   useEffect(() => {
@@ -306,6 +312,7 @@ export default function App() {
       isDemoModeRef.current ||
       (typeof navigator !== 'undefined' && navigator.onLine === false) ||
       !effectiveKeysRef.current.hasGemini ||
+      Date.now() < sceneRateLimitUntilRef.current ||
       current.state !== 'OBSERVING' ||
       current.isQuiet ||
       visionTrackerRef.current.isBusy ||
@@ -378,8 +385,14 @@ export default function App() {
         requestToken: currentToken,
       });
     } catch (err: any) {
-      if (err.name !== 'AbortError') {
-        console.warn('Scene narration error:', err);
+      if (err?.name !== 'AbortError') {
+        if (err instanceof GeminiError && (err.status === 429 || err.code === 'rate_limited')) {
+          sceneRateLimitUntilRef.current = Date.now() + 60_000;
+          setOfferDemoMode(true);
+          console.warn('Scene narration paused for 60s after Gemini rate limit; Demo Mode offered.');
+        } else {
+          console.warn('Scene narration error:', err instanceof Error ? err.message : 'Error');
+        }
       }
     } finally {
       visionTrackerRef.current.markProcessing(false);
@@ -643,9 +656,13 @@ export default function App() {
           return true;
         }
         if (err?.name !== 'AbortError') {
-          console.error('Read flow error:', err instanceof Error ? err.message : 'Error');
           const status = err instanceof GeminiError ? err.status : undefined;
           const code = err instanceof GeminiError ? err.code : undefined;
+          if (status === 429 || status === 504) {
+            console.warn('Read flow fallback notice:', err instanceof Error ? err.message : 'Rate limited');
+          } else {
+            console.error('Read flow error:', err instanceof Error ? err.message : 'Error');
+          }
           const retryText = getGeminiFallbackNotice({ status, code }, lang);
           setOfferDemoMode(true);
           setErrorMessage(retryText);
@@ -947,7 +964,7 @@ export default function App() {
       return;
     }
 
-    // Discard acoustic echo if captured text matches Drishti's own recently spoken output
+    // Discard acoustic echo if captured text matches Nayan's own recently spoken output
     if (transcript && lastSpokenPhraseRef.current) {
       const msSinceSpoken = Date.now() - lastSpokenAtRef.current;
       if (isEchoOfAssistantSpeech(transcript, lastSpokenPhraseRef.current, msSinceSpoken)) {
@@ -1085,7 +1102,7 @@ export default function App() {
   ]);
 
   /**
-   * Directly asks Drishti a question about the current camera view
+   * Directly asks Nayan a question about the current camera view
    */
   const askDirectQuestion = useCallback(
     async (questionText: string) => {
@@ -1195,10 +1212,14 @@ export default function App() {
         }
       } catch (err: any) {
         if (assistantRef.current.requestToken !== currentToken) return;
-        if (err.name !== 'AbortError') {
-          console.error('Answer direct question error:', err instanceof Error ? err.message : 'Error');
+        if (err?.name !== 'AbortError') {
           const status = err instanceof GeminiError ? err.status : undefined;
           const code = err instanceof GeminiError ? err.code : undefined;
+          if (status === 429 || status === 504) {
+            console.warn('Question fallback notice:', err instanceof Error ? err.message : 'Rate limited');
+          } else {
+            console.error('Answer direct question error:', err instanceof Error ? err.message : 'Error');
+          }
           setOfferDemoMode(true);
           speakAndShowError(getGeminiFallbackNotice({ status, code }, questionLang), questionLang);
         }
@@ -1403,7 +1424,7 @@ export default function App() {
   );
 
   /**
-   * Starts Drishti AI (User Gesture required for MediaDevices + AudioContext)
+   * Starts Nayan (User Gesture required for MediaDevices + AudioContext)
    */
   const startAssistant = async () => {
     if (isStartingRef.current || hasStarted) return;
@@ -1788,7 +1809,7 @@ export default function App() {
         {/* Header */}
         <header className="flex items-center justify-between pt-1 shrink-0">
           <span className="font-serif-heading text-2xl tracking-tight text-ink font-normal">
-            Drishti AI
+            Nayan
           </span>
           {renderLanguageSelector()}
         </header>
@@ -1802,7 +1823,7 @@ export default function App() {
               startAssistant();
             }}
             className="flex flex-col items-center justify-center text-center cursor-pointer focus:outline-none focus-visible:ring-2 focus-visible:ring-[#2F3BE0] rounded-xl p-3"
-            aria-label="Tap to start Drishti AI"
+            aria-label="Tap to start Nayan"
           >
             <div className="mb-4">
               <Orb state="OBSERVING" />
@@ -1937,13 +1958,13 @@ export default function App() {
       className="w-screen h-[100dvh] bg-[#F9FAFB] text-[#000000] flex flex-col justify-between px-4 py-2.5 sm:py-3 select-none overflow-y-auto overflow-x-hidden touch-manipulation"
       onClick={handleScreenTap}
       role="application"
-      aria-label="Drishti AI active camera screen. Tap anywhere to talk, double-tap for quiet mode."
+      aria-label="Nayan active camera screen. Tap anywhere to talk, double-tap for quiet mode."
     >
       {/* 1. Header row */}
       <header className="flex flex-wrap items-center justify-between shrink-0 min-h-9 px-1 gap-x-2 gap-y-1.5">
         <div className="flex flex-wrap items-center gap-1.5 sm:gap-2 min-w-0">
           <span className="font-serif-heading text-xl sm:text-2xl tracking-tight text-ink font-normal shrink-0">
-            Drishti AI
+            Nayan
           </span>
           {isDemoMode && (
             <span
@@ -2180,9 +2201,9 @@ export default function App() {
         >
           {assistant.lastSpokenText ||
             pickLang(assistant.language, {
-              en: 'Drishti is right here...',
-              hi: 'दृष्टि सुन रही है...',
-              mr: 'दृष्टी ऐकत आहे...',
+              en: 'Nayan is right here...',
+              hi: 'नयन सुन रही है...',
+              mr: 'नयन ऐकत आहे...',
             })}
         </p>
         {(interimTranscript || assistant.lastTranscript) && (
@@ -2331,7 +2352,7 @@ export default function App() {
                 mr: 'किंवा प्रश्न टाइप करा...',
               })}
               className="flex-1 text-xs px-2.5 py-1.5 bg-white border border-line rounded-[8px] text-ink focus:outline-none focus:border-[#2F3BE0] placeholder:text-gray-400"
-              aria-label="Type a question for Drishti"
+              aria-label="Type a question for Nayan"
             />
             <button
               type="submit"

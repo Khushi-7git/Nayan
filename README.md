@@ -1,10 +1,10 @@
 <div align="center">
 
-# 👁️ Drishti AI
+# 👁️ Nayan
 
 ### A hands-free, voice-first camera guide for blind and low-vision users in India — in English, Hindi, and Marathi.
 
-Point your phone ahead and walk, or hold up a rupee note, medicine strip, food label, or bill and say **"Read this"**. Drishti warns about hazards first, remembers what the camera saw moments ago, reads printed items aloud with expiry checks, and degrades gracefully with zero API keys, no camera, or offline connectivity.
+Point your phone ahead and walk, or hold up a rupee note, medicine strip, food label, or bill and say **"Read this"**. Nayan warns about hazards first, remembers what the camera saw moments ago, reads printed items aloud with expiry checks, and degrades gracefully with zero API keys, no camera, or offline connectivity.
 
 [![Pitch](./PITCH.md)](./PITCH.md)
 [![Demo Mode](#demo-mode--keyless-boot)](./README.md#demo-mode--keyless-boot)
@@ -26,7 +26,7 @@ Point your phone ahead and walk, or hold up a rupee note, medicine strip, food l
 
 ## Project status
 
-Drishti AI is runnable end-to-end both **with live AI keys** (Express + Gemini Vision + Gnani STT/TTS) and **completely keyless** (`docker compose up --build` or `http://localhost:3000/?demo=1`) via a built-in Demo Mode and multi-layer browser/server fallbacks:
+Nayan is runnable end-to-end both **with live AI keys** (Express + Gemini Vision + Gnani STT/TTS) and **completely keyless** (`docker compose up --build` or `http://localhost:3000/?demo=1`) via a built-in Demo Mode and multi-layer browser/server fallbacks:
 
 - **Core live loop:** Hazard-first proactive narration (`450 ms` frame diff loop), short-term visual memory (`VisualFrameMemory`), true `requestToken` barge-in, trilingual speech normalization, and per-turn language lock (`en`, `hi`, `mr`).
 - **"Read this" printed-item assistant:** Voice-triggered capture for Indian rupee notes (`₹10`–`₹2000`), medicine strips/boxes (with `parseExpiry` date verification against the device clock), packaged food labels, and simple bills—backed by on-device image quality checks (`blurry` / `too_dark` / `too_bright` spoken guidance) before calling the server.
@@ -47,7 +47,7 @@ Most accessibility apps for blind and low-vision users are designed for sighted 
 | **Printed label friction** | Checking currency denominations or medicine expiry dates requires steady framing, legible lighting, and clear verification—not noisy hallucinations. |
 | **Weak Indian-language voice** | Hindi, Marathi, Indian English, and code-mixed speech (*"मेरे सामने table पर क्या है?"* or *"expiry kab hai?"*) break generic voice stacks. |
 
-Drishti (दृष्टि, *"vision"*) solves these on a single high-contrast screen where the whole screen acts as the control.
+Nayan (नयन, *"eyes / sight"*) solves these on a single high-contrast screen where the whole screen acts as the control.
 
 ---
 
@@ -56,7 +56,7 @@ Drishti (दृष्टि, *"vision"*) solves these on a single high-contrast 
 - **Hazard-first scene guidance.** Stairs, drops, vehicles, wet floors, and obstacles are spoken first and trigger haptic vibration; routine narration follows.
 - **"Read this" with guided framing.** Ask *"Read this"*, *"What note is this?"*, *"Expiry kab hai?"*, or *"वाचून दाखव"* to identify Indian currency notes, medicines (valid vs. expired), food labels, or bills. On-device sharpness and luminance checks guide framing (*"hold steady"*, *"move into better light"*) before capturing a high-res still.
 - **Deterministic code validation.** Currency notes are restricted to valid Indian denominations (`10`, `20`, `50`, `100`, `200`, `500`, `2000`), expiry strings (`EXP 08/2026`, `08/26`, `AUG 2026`, etc.) are parsed and compared against the current device date in code, and low-confidence reads carry explicit confirmation prompts.
-- **Short-term visual memory.** Ask *"Where did I see my keys?"* or *"पायऱ्या कुठे होत्या?"* and Drishti searches recent distinct keyframes with timestamps.
+- **Short-term visual memory.** Ask *"Where did I see my keys?"* or *"पायऱ्या कुठे होत्या?"* and Nayan searches recent distinct keyframes with timestamps.
 - **Trilingual, code-mixed voice with language lock.** English, Hindi, Marathi, and Hinglish questions are matched per turn so responses do not drift into another language.
 - **True barge-in & Quiet mode.** Talk or tap at any time to stop TTS playback and cancel stale requests immediately via a monotonic `requestToken`. Double-tap anywhere to silence proactive narration while keeping Q&A active.
 
@@ -80,7 +80,7 @@ Open **<http://localhost:3000>** (with Docker or `npm run dev`), or jump directl
 
 ## Demo Mode & keyless boot
 
-Drishti AI never pretends canned results are live AI, and never exposes or requires API keys to launch:
+Nayan never pretends canned results are live AI, and never exposes or requires API keys to launch:
 
 - **Auto-detection via `GET /api/health`:** Reports `{ status: "ok", hasGeminiKey, hasGnaniKey, demoMode }` with zero secrets.
 - **Keyless behavior:** When `GEMINI_API_KEY` is missing, the client displays *"Live AI keys not set. Demo mode available."* with a **Try demo** entry point and disables the `450 ms` scene-polling loop so there are no error storms.

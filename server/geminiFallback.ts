@@ -11,11 +11,13 @@ export const QUESTION_MODELS = ['gemini-4-hydrogen', 'gemini-3.1-flash-lite'] as
 export interface ModelFallbackCache {
   scene: string | null;
   question: string | null;
+  rateLimitedUntil?: Record<string, number>;
 }
 
 const defaultModelCache: ModelFallbackCache = {
   scene: null,
   question: null,
+  rateLimitedUntil: {},
 };
 
 export interface FallbackOptions {
@@ -39,6 +41,19 @@ export function isAuthOrKeyError(message: string): boolean {
   return /api[_\s-]?key[_\s-]?(invalid|not valid)|permission_denied|unauthorized|\b401\b|\b403\b/i.test(
     message
   );
+}
+
+export function isRateLimitOrQuotaError(message: string): boolean {
+  return /\b429\b|resource_exhausted|quota\s*exceeded|rate[\s_-]*limit|too many requests/i.test(
+    message
+  );
+}
+
+export function getRateLimitCooldownMs(message: string): number {
+  if (/perday|freetier|resource_exhausted|daily/i.test(message)) {
+    return 15 * 60_000;
+  }
+  return 60_000;
 }
 
 export function buildModelRequest(baseRequest: any, model: string, abortSignal?: AbortSignal) {
@@ -84,15 +99,42 @@ export async function generateContentWithFallback(
     modelCache = defaultModelCache,
   } = options;
 
+  const cooldowns = modelCache.rateLimitedUntil ?? (modelCache.rateLimitedUntil = {});
+  const now = Date.now();
+  for (const [m, until] of Object.entries(cooldowns)) {
+    if (!Number.isFinite(until) || until <= now) {
+      delete cooldowns[m];
+    }
+  }
+
   const rawCached = modelCache[cacheKey];
-  const validCached = rawCached && models.includes(rawCached) ? rawCached : null;
+  const validCached =
+    rawCached && models.includes(rawCached) && !(cooldowns[rawCached] > now) ? rawCached : null;
   const setCached = (val: string | null) => {
     modelCache[cacheKey] = val;
   };
 
-  const modelsToTry = Array.from(new Set(validCached ? [validCached, ...models] : models));
+  const orderedModels = Array.from(new Set(validCached ? [validCached, ...models] : models));
+  const modelsToTry = orderedModels.filter((m) => !(cooldowns[m] > now));
+
+  if (modelsToTry.length === 0) {
+    throw new Error(
+      'All Gemini models are currently rate-limited (429 RESOURCE_EXHAUSTED). Please retry later.'
+    );
+  }
+
   const attemptErrors: string[] = [];
   const deadline = Date.now() + totalBudgetMs;
+
+  const recordModelFailure = (modelName: string, errMsg: string) => {
+    if (modelCache[cacheKey] === modelName) {
+      setCached(null);
+    }
+    if (isRateLimitOrQuotaError(errMsg)) {
+      cooldowns[modelName] = Date.now() + getRateLimitCooldownMs(errMsg);
+    }
+    attemptErrors.push(errMsg);
+  };
 
   const trySingleModel = (
     model: string,
@@ -158,12 +200,8 @@ export async function generateContentWithFallback(
         return res;
       } catch (err: any) {
         if (err?.name === 'AbortError' || signal?.aborted) throw err;
-        if (modelCache[cacheKey] === model) {
-          setCached(null);
-        }
         const msg = err?.message || String(err);
-        attemptErrors.push(msg);
-        console.warn('[Gemini]', msg);
+        recordModelFailure(model, msg);
         if (isAuthOrKeyError(msg)) {
           throw new Error(msg);
         }
@@ -192,12 +230,8 @@ export async function generateContentWithFallback(
         return res;
       } catch (err: any) {
         if (err?.name === 'AbortError' || signal?.aborted) throw err;
-        if (modelCache[cacheKey] === primaryModel) {
-          setCached(null);
-        }
         const msg = err?.message || String(err);
-        attemptErrors.push(msg);
-        console.warn('[Gemini]', msg);
+        recordModelFailure(primaryModel, msg);
         if (isAuthOrKeyError(msg)) {
           throw new Error(msg);
         }
@@ -223,11 +257,7 @@ export async function generateContentWithFallback(
           return;
         }
         const errMsg = err?.message || String(err);
-        if (modelCache[cacheKey] === modelName) {
-          setCached(null);
-        }
-        attemptErrors.push(errMsg);
-        console.warn('[Gemini]', errMsg);
+        recordModelFailure(modelName, errMsg);
         pending--;
 
         if (isAuthOrKeyError(errMsg) && !settled) {

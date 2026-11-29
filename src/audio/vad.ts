@@ -5,7 +5,7 @@
 
 /**
  * Computes the adaptive RMS threshold to trigger voice onset.
- * While Drishti is actively speaking, require much stronger energy so
+ * While Nayan is actively speaking, require much stronger energy so
  * normal speaker output cancelled by AEC does not cause false self-barge-in,
  * while intentional human speech interrupts cleanly.
  */

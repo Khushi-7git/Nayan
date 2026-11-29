@@ -347,7 +347,7 @@ function normalizeForEchoCheck(text: string): string {
 
 /**
  * Checks whether a captured user transcript is likely acoustic echo from
- * Drishti's own recently spoken output.
+ * Nayan's own recently spoken output.
  */
 export function isEchoOfAssistantSpeech(
   transcript: string,

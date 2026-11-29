@@ -54,7 +54,7 @@ async function startServer() {
   }
 
   server.listen(PORT, '0.0.0.0', () => {
-    console.log(`Drishti AI server running on http://0.0.0.0:${PORT}`);
+    console.log(`Nayan server running on http://0.0.0.0:${PORT}`);
   });
 
   server.on('error', (err: any) => {

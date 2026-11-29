@@ -88,7 +88,7 @@ export class AudioCaptureService {
   private callbacks: AudioCaptureCallbacks | null = null;
 
   /**
-   * Updates whether Drishti is currently speaking to prevent acoustic echo capture
+   * Updates whether Nayan is currently speaking to prevent acoustic echo capture
    */
   setAssistantSpeaking(speaking: boolean) {
     if (speaking) {

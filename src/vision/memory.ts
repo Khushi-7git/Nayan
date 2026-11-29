@@ -37,7 +37,7 @@ export function isWhereaboutsQuery(text: string): boolean {
 }
 
 /**
- * Rolling ring-buffer of distinct recent camera keyframes so Drishti can recall
+ * Rolling ring-buffer of distinct recent camera keyframes so Nayan can recall
  * objects, landmarks, and paths seen in earlier frames when asked whereabouts questions.
  */
 export class VisualFrameMemory {

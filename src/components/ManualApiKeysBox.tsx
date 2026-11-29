@@ -127,7 +127,7 @@ export const ManualApiKeysBox: React.FC<ManualApiKeysBoxProps> = ({
           ? 'होस्ट केलेले अ‍ॅप चालवण्यासाठी तुमच्या Gemini आणि Gnani API की टाका.'
           : language === 'hi'
           ? 'होस्ट किए गए ऐप को चलाने के लिए अपनी Gemini और Gnani API key दर्ज करें।'
-          : 'Enter your Gemini and Gnani API keys to run Drishti AI in this hosted version.'}
+          : 'Enter your Gemini and Gnani API keys to run Nayan in this hosted version.'}
       </p>
 
       <form onSubmit={handleSave} className="mt-2.5 space-y-2">
