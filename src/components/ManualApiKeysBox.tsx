@@ -91,16 +91,16 @@ export const ManualApiKeysBox: React.FC<ManualApiKeysBoxProps> = ({
 
   return (
     <section
-      className={`w-full bg-white border border-line rounded-[10px] text-left shadow-xs ${
-        compact ? 'p-3' : 'p-3.5'
+      className={`w-full bg-paper border-2 border-ink/25 rounded-xl text-left shadow-sm ${
+        compact ? 'p-4' : 'p-5'
       }`}
       aria-label="Manual API keys for deployed app"
       onClick={(e) => e.stopPropagation()}
     >
-      <div className="flex items-center justify-between gap-2 pb-2 border-b border-line">
-        <div className="flex items-center gap-1.5 min-w-0">
-          <KeyRound className="w-3.5 h-3.5 text-[#2F3BE0] shrink-0" aria-hidden="true" />
-          <h2 className="text-xs font-medium text-ink tracking-tight">
+      <div className="flex items-center justify-between gap-2 pb-3 border-b border-line">
+        <div className="flex items-center gap-2 min-w-0">
+          <KeyRound className="w-4 h-4 text-brand shrink-0" aria-hidden="true" />
+          <h2 className="text-[18px] font-semibold text-ink tracking-tight">
             {language === 'mr'
               ? 'एपीआई की (मॅन्युअल)'
               : language === 'hi'
@@ -111,10 +111,10 @@ export const ManualApiKeysBox: React.FC<ManualApiKeysBoxProps> = ({
 
         {hasSavedAny && (
           <span
-            className={`text-[10px] font-medium px-1.5 py-0.5 border rounded-[4px] shrink-0 ${
+            className={`text-xs font-bold px-2 py-1 border rounded shrink-0 ${
               hasSavedBoth
-                ? 'bg-emerald-50 text-emerald-800 border-emerald-200'
-                : 'bg-amber-50 text-amber-800 border-amber-200'
+                ? 'bg-forest text-white border-forest'
+                : 'bg-demo text-ink border-ink/30'
             }`}
           >
             {hasSavedBoth ? '2/2 saved' : '1/2 saved'}
@@ -122,25 +122,25 @@ export const ManualApiKeysBox: React.FC<ManualApiKeysBoxProps> = ({
         )}
       </div>
 
-      <p className="mt-2 text-[11px] text-muted leading-snug">
+      <p className="mt-2.5 text-sm text-ink-muted leading-snug">
         {language === 'mr'
-          ? 'होस्ट केलेले अ‍ॅप चालवण्यासाठी तुमच्या Gemini आणि Gnani API की टाका.'
+          ? 'होस्ट केलेले अ‍ॅप चालवण्यासाठी तुमच्या Vision आणि Voice API की टाका.'
           : language === 'hi'
-          ? 'होस्ट किए गए ऐप को चलाने के लिए अपनी Gemini और Gnani API key दर्ज करें।'
-          : 'Enter your Gemini and Gnani API keys to run Nayan in this hosted version.'}
+          ? 'होस्ट किए गए ऐप को चलाने के लिए अपनी Vision और Voice API key दर्ज करें।'
+          : 'Enter your Vision and Voice API keys to run Nayan in this hosted version.'}
       </p>
 
-      <form onSubmit={handleSave} className="mt-2.5 space-y-2">
+      <form onSubmit={handleSave} className="mt-3 space-y-3">
         <div>
           <div className="flex items-center justify-between mb-1">
             <label
               htmlFor="manual-gemini-key"
-              className="text-[11px] font-medium text-ink"
+              className="text-sm font-semibold text-ink"
             >
-              Gemini API Key
+              Vision API Key
             </label>
             {savedGemini && (
-              <span className="text-[10px] text-emerald-700 font-medium">
+              <span className="text-xs text-forest font-bold">
                 Saved ({savedGemini.length} chars)
               </span>
             )}
@@ -154,10 +154,10 @@ export const ManualApiKeysBox: React.FC<ManualApiKeysBoxProps> = ({
                 setGeminiInput(e.target.value);
                 setStatusMessage(null);
               }}
-              placeholder="AIza..."
+              placeholder="Enter Vision API key"
               autoComplete="off"
               spellCheck={false}
-              className="w-full text-xs pl-2.5 pr-8 py-1.5 bg-[#F9FAFB] border border-line rounded-[8px] text-ink focus:outline-none focus:border-[#2F3BE0] focus:bg-white placeholder:text-gray-400"
+              className="w-full min-h-[48px] text-[18px] pl-3 pr-12 py-2 bg-paper-2 border border-line rounded-lg text-ink focus:outline-none focus:border-brand focus:bg-paper placeholder:text-ink-muted focus-visible:ring-[3px] focus-visible:ring-brand focus-visible:ring-offset-2 focus-visible:ring-offset-paper"
             />
             <button
               type="button"
@@ -165,13 +165,13 @@ export const ManualApiKeysBox: React.FC<ManualApiKeysBoxProps> = ({
                 e.stopPropagation();
                 setShowGemini((prev) => !prev);
               }}
-              className="absolute right-2 p-0.5 text-muted hover:text-ink cursor-pointer"
-              aria-label={showGemini ? 'Hide Gemini API key' : 'Show Gemini API key'}
+              className="absolute right-1 min-h-[48px] min-w-[48px] inline-flex items-center justify-center text-ink-muted hover:text-ink cursor-pointer rounded-md focus-visible:outline-none focus-visible:ring-[3px] focus-visible:ring-brand focus-visible:ring-offset-2 focus-visible:ring-offset-paper"
+              aria-label={showGemini ? 'Hide Vision API key' : 'Show Vision API key'}
             >
               {showGemini ? (
-                <EyeOff className="w-3.5 h-3.5" aria-hidden="true" />
+                <EyeOff className="w-4 h-4" aria-hidden="true" />
               ) : (
-                <Eye className="w-3.5 h-3.5" aria-hidden="true" />
+                <Eye className="w-4 h-4" aria-hidden="true" />
               )}
             </button>
           </div>
@@ -181,12 +181,12 @@ export const ManualApiKeysBox: React.FC<ManualApiKeysBoxProps> = ({
           <div className="flex items-center justify-between mb-1">
             <label
               htmlFor="manual-gnani-key"
-              className="text-[11px] font-medium text-ink"
+              className="text-sm font-semibold text-ink"
             >
-              Gnani API Key
+              Voice API Key
             </label>
             {savedGnani && (
-              <span className="text-[10px] text-emerald-700 font-medium">
+              <span className="text-xs text-forest font-bold">
                 Saved ({savedGnani.length} chars)
               </span>
             )}
@@ -200,10 +200,10 @@ export const ManualApiKeysBox: React.FC<ManualApiKeysBoxProps> = ({
                 setGnaniInput(e.target.value);
                 setStatusMessage(null);
               }}
-              placeholder="Enter Gnani X-API-Key-ID"
+              placeholder="Enter Voice API key"
               autoComplete="off"
               spellCheck={false}
-              className="w-full text-xs pl-2.5 pr-8 py-1.5 bg-[#F9FAFB] border border-line rounded-[8px] text-ink focus:outline-none focus:border-[#2F3BE0] focus:bg-white placeholder:text-gray-400"
+              className="w-full min-h-[48px] text-[18px] pl-3 pr-12 py-2 bg-paper-2 border border-line rounded-lg text-ink focus:outline-none focus:border-brand focus:bg-paper placeholder:text-ink-muted focus-visible:ring-[3px] focus-visible:ring-brand focus-visible:ring-offset-2 focus-visible:ring-offset-paper"
             />
             <button
               type="button"
@@ -211,24 +211,24 @@ export const ManualApiKeysBox: React.FC<ManualApiKeysBoxProps> = ({
                 e.stopPropagation();
                 setShowGnani((prev) => !prev);
               }}
-              className="absolute right-2 p-0.5 text-muted hover:text-ink cursor-pointer"
-              aria-label={showGnani ? 'Hide Gnani API key' : 'Show Gnani API key'}
+              className="absolute right-1 min-h-[48px] min-w-[48px] inline-flex items-center justify-center text-ink-muted hover:text-ink cursor-pointer rounded-md focus-visible:outline-none focus-visible:ring-[3px] focus-visible:ring-brand focus-visible:ring-offset-2 focus-visible:ring-offset-paper"
+              aria-label={showGnani ? 'Hide Voice API key' : 'Show Voice API key'}
             >
               {showGnani ? (
-                <EyeOff className="w-3.5 h-3.5" aria-hidden="true" />
+                <EyeOff className="w-4 h-4" aria-hidden="true" />
               ) : (
-                <Eye className="w-3.5 h-3.5" aria-hidden="true" />
+                <Eye className="w-4 h-4" aria-hidden="true" />
               )}
             </button>
           </div>
         </div>
 
-        <div className="flex items-center gap-1.5 pt-0.5">
+        <div className="flex items-center gap-2 pt-1">
           <button
             type="submit"
-            className="flex-1 inline-flex items-center justify-center gap-1.5 py-1.5 px-3 bg-[#2F3BE0] hover:bg-[#2530c0] active:scale-[0.99] text-white text-xs font-medium rounded-[8px] transition-colors cursor-pointer"
+            className="flex-1 min-h-[48px] inline-flex items-center justify-center gap-1.5 py-2.5 px-4 bg-brand hover:bg-brand-hover active:scale-[0.99] text-white text-base font-semibold rounded-lg transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-[3px] focus-visible:ring-brand focus-visible:ring-offset-2 focus-visible:ring-offset-paper"
           >
-            <Check className="w-3.5 h-3.5" aria-hidden="true" />
+            <Check className="w-4 h-4" aria-hidden="true" />
             <span>
               {isDirty
                 ? language === 'mr'
@@ -248,10 +248,10 @@ export const ManualApiKeysBox: React.FC<ManualApiKeysBoxProps> = ({
             <button
               type="button"
               onClick={handleClear}
-              className="inline-flex items-center justify-center gap-1 py-1.5 px-2.5 bg-[#F9FAFB] hover:bg-gray-100 border border-line text-ink text-xs font-medium rounded-[8px] transition-colors cursor-pointer"
+              className="min-h-[48px] inline-flex items-center justify-center gap-1.5 py-2.5 px-4 bg-paper-2 hover:bg-lavender border border-line text-ink text-base font-semibold rounded-lg transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-[3px] focus-visible:ring-brand focus-visible:ring-offset-2 focus-visible:ring-offset-paper"
               aria-label="Clear saved API keys"
             >
-              <Trash2 className="w-3.5 h-3.5 text-muted" aria-hidden="true" />
+              <Trash2 className="w-4 h-4 text-ink" aria-hidden="true" />
               <span>Clear</span>
             </button>
           )}
@@ -260,7 +260,7 @@ export const ManualApiKeysBox: React.FC<ManualApiKeysBoxProps> = ({
         {statusMessage && (
           <p
             role="status"
-            className="text-[11px] text-emerald-700 bg-emerald-50 border border-emerald-200 rounded-[6px] px-2 py-1"
+            className="text-sm font-semibold text-forest bg-paper-2 border-2 border-forest rounded-lg px-3 py-2"
           >
             {statusMessage}
           </p>

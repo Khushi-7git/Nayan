@@ -30,7 +30,7 @@ import { guidedCapture } from './vision/guidedCapture';
 import { acquireRearCameraStreamWithStatus } from './vision/camera';
 import { VisualFrameMemory } from './vision/memory';
 import { bytesToBase64 } from './audio/wav';
-import { Eye, Send, Activity, ChevronDown, ChevronUp, Play, Upload, Mic } from 'lucide-react';
+import { Eye, BookOpen, Send, Activity, ChevronDown, ChevronUp, Play, Upload, Mic } from 'lucide-react';
 import {
   narrateScene,
   answerQuestion,
@@ -140,6 +140,8 @@ export default function App() {
   } | null>(null);
   const [offerDemoMode, setOfferDemoMode] = useState(false);
   const [activeKeylessBanner, setActiveKeylessBanner] = useState(false);
+  const [hasRealCamera, setHasRealCamera] = useState(false);
+  const [readBannerTone, setReadBannerTone] = useState<'valid' | 'expired' | null>(null);
 
   const isDeployed = getBrowserDeployedFlag(serverRuntime);
   const manualGeminiSet = isDeployed && Boolean(getStoredGeminiKey());
@@ -629,6 +631,13 @@ export default function App() {
 
         const validated = validateReadResult(rawResponse, new Date());
         lastReadResultRef.current = validated;
+        setReadBannerTone(
+          validated.fields.expiry?.status === 'expired'
+            ? 'expired'
+            : validated.status === 'ok'
+            ? 'valid'
+            : null
+        );
 
         const formatted = formatReadSpeech(validated, lang);
         conversationHistoryRef.current = [
@@ -724,6 +733,13 @@ export default function App() {
 
       const { validated, speech } = runDemoSamplePipeline(sample, lang, new Date());
       lastReadResultRef.current = validated;
+      setReadBannerTone(
+        validated.fields.expiry?.status === 'expired'
+          ? 'expired'
+          : validated.status === 'ok'
+          ? 'valid'
+          : null
+      );
 
       conversationHistoryRef.current = [
         ...conversationHistoryRef.current.slice(-5),
@@ -827,6 +843,8 @@ export default function App() {
     async (opts?: { speakWelcome?: boolean }) => {
       setUserSelectedDemo(true);
       isDemoModeRef.current = true;
+      setHasRealCamera(false);
+      setReadBannerTone(null);
       setOfferDemoMode(false);
       setErrorMessage(null);
       setHasStarted(true);
@@ -1110,6 +1128,7 @@ export default function App() {
       if (!q) return;
 
       setErrorMessage(null);
+      setReadBannerTone(null);
       setInterimTranscript('');
       audioPlayerRef.current?.unlockAudio();
       audioCaptureRef.current?.cancelCurrentSpeech();
@@ -1337,6 +1356,13 @@ export default function App() {
 
       const validated = validateReadResult(rawResponse, new Date());
       lastReadResultRef.current = validated;
+      setReadBannerTone(
+        validated.fields.expiry?.status === 'expired'
+          ? 'expired'
+          : validated.status === 'ok'
+          ? 'valid'
+          : null
+      );
       const formatted = formatReadSpeech(validated, lang);
       lastSpokenPhraseRef.current = formatted.text;
       setAssistant((prev) => ({
@@ -1442,8 +1468,17 @@ export default function App() {
       const stream = acquisition.stream;
       mediaStreamRef.current = stream;
 
-      if (acquisition.unavailableReason) {
-        setCameraUnavailableReason(acquisition.unavailableReason);
+      const videoTracks = stream.getVideoTracks?.() || [];
+      const isLiveRealCamera =
+        !acquisition.isSimulated && videoTracks.some((t) => t.readyState === 'live');
+      setHasRealCamera(isLiveRealCamera);
+      if (isLiveRealCamera) {
+        setCameraUnavailableReason(null);
+        videoTracks.forEach((track) => {
+          track.addEventListener('ended', () => setHasRealCamera(false), { once: true });
+        });
+      } else {
+        setCameraUnavailableReason(acquisition.unavailableReason || 'camera_unavailable');
       }
 
       // Assign video stream if video element is already available
@@ -1534,6 +1569,7 @@ export default function App() {
     } catch (err: any) {
       console.error('Initialization warning:', err instanceof Error ? err.message : 'Error');
       isStartingRef.current = false;
+      setHasRealCamera(false);
       setCameraUnavailableReason('camera_unavailable');
       setMicUnavailableReason('mic_unavailable');
       const fallbackText = getCameraFallbackNotice('camera_unavailable', assistantRef.current.language);
@@ -1633,7 +1669,7 @@ export default function App() {
     <div
       role="group"
       aria-label="Language"
-      className="inline-flex items-center bg-white border border-line rounded-[8px] p-0.5 shrink-0"
+      className="inline-flex items-center bg-paper-2 border border-line rounded-xl p-1 gap-1 shrink-0"
       onClick={(e) => e.stopPropagation()}
     >
       {LANGUAGE_OPTIONS.map((opt) => {
@@ -1645,10 +1681,10 @@ export default function App() {
             onClick={(e) => selectLanguage(opt.code, e)}
             aria-pressed={active}
             aria-label={`Switch language to ${opt.name}`}
-            className={`text-[11px] sm:text-xs px-2 py-0.5 rounded-[6px] font-medium cursor-pointer ${
+            className={`min-h-[48px] min-w-[48px] inline-flex items-center justify-center text-[18px] px-3.5 py-2 rounded-lg font-semibold cursor-pointer transition-colors focus-visible:outline-none focus-visible:ring-[3px] focus-visible:ring-brand focus-visible:ring-offset-2 focus-visible:ring-offset-paper ${
               active
-                ? 'bg-[#2F3BE0] text-white'
-                : 'bg-transparent text-[#000000] hover:bg-gray-100'
+                ? 'bg-brand text-white hover:bg-brand-hover'
+                : 'bg-transparent text-ink hover:bg-lavender'
             }`}
           >
             {opt.shortLabel}
@@ -1799,7 +1835,7 @@ export default function App() {
   if (!hasStarted) {
     return (
       <main
-        className="w-screen h-[100dvh] bg-[#F9FAFB] text-[#000000] flex flex-col justify-between p-5 sm:p-6 select-none cursor-pointer overflow-y-auto overflow-x-hidden"
+        className="w-screen h-[100dvh] bg-paper text-ink text-[18px] flex flex-col justify-between p-5 sm:p-8 select-none cursor-pointer overflow-y-auto overflow-x-hidden"
         onClick={(e) => {
           const target = e.target as HTMLElement;
           if (target.closest('input, button, a, form')) return;
@@ -1807,42 +1843,42 @@ export default function App() {
         }}
       >
         {/* Header */}
-        <header className="flex items-center justify-between pt-1 shrink-0">
-          <span className="font-serif-heading text-2xl tracking-tight text-ink font-normal">
+        <header className="flex items-center justify-between pt-1 gap-4 shrink-0">
+          <span className="font-serif-heading text-3xl sm:text-4xl tracking-tight text-ink font-semibold whitespace-nowrap shrink-0">
             Nayan
           </span>
           {renderLanguageSelector()}
         </header>
 
         {/* Center Prompt */}
-        <div className="flex-1 flex flex-col items-center justify-center text-center px-2 py-4">
+        <div className="flex-1 flex flex-col items-center justify-center text-center px-2 py-6 gap-5">
           <button
             type="button"
             onClick={(e) => {
               e.stopPropagation();
               startAssistant();
             }}
-            className="flex flex-col items-center justify-center text-center cursor-pointer focus:outline-none focus-visible:ring-2 focus-visible:ring-[#2F3BE0] rounded-xl p-3"
+            className="min-h-[48px] flex flex-col items-center justify-center text-center cursor-pointer rounded-2xl p-5 hover:bg-paper-2/60 transition-colors focus-visible:outline-none focus-visible:ring-[3px] focus-visible:ring-brand focus-visible:ring-offset-2 focus-visible:ring-offset-paper"
             aria-label="Tap to start Nayan"
           >
-            <div className="mb-4">
+            <div className="mb-5">
               <Orb state="OBSERVING" />
             </div>
-            <h1 className="font-serif-heading text-3xl font-normal text-ink mb-2.5 leading-snug">
+            <h1 className="font-serif-heading text-[32px] sm:text-[40px] font-medium text-ink mb-3 leading-tight max-w-lg text-balance">
               {pickLang(assistant.language, {
-                en: 'Tap anywhere to start',
-                hi: 'शुरू करने के लिए कहीं भी टैप करें',
-                mr: 'सुरू करण्यासाठी कुठेही टॅप करा',
+                en: 'One sentence instead of menus',
+                hi: 'मेनू के बजाय बस एक वाक्य',
+                mr: 'मेनूऐवजी फक्त एक वाक्य',
               })}
             </h1>
-            <p className="text-sm text-muted max-w-xs leading-relaxed">
+            <p className="text-[18px] text-ink max-w-md leading-relaxed">
               {pickLang(assistant.language, {
-                en: 'Hands-free voice camera guide. Describes what is in front of you and answers questions.',
-                hi: 'हैंड्स-फ़्री वॉइस कैमरा गाइड। आपके सामने क्या है बताती है और सवालों के जवाब देती है।',
-                mr: 'हँड्स-फ्री व्हॉइस कॅमेरा गाइड. तुमच्या समोर काय आहे ते सांगते आणि प्रश्नांची उत्तरे देते.',
+                en: 'Tap anywhere to start. Hands-free voice guide describes what is ahead and answers questions.',
+                hi: 'शुरू करने के लिए कहीं भी टैप करें। यह हैंड्स-फ़्री वॉइस गाइड सामने क्या है बताती है और सवालों के जवाब देती है।',
+                mr: 'सुरू करण्यासाठी कुठेही टॅप करा. ही हँड्स-फ्री व्हॉइस गाइड समोर काय आहे ते सांगते आणि प्रश्नांची उत्तरे देते.',
               })}
             </p>
-            <p className="mt-1.5 text-xs text-ink max-w-xs leading-snug">
+            <p className="mt-2.5 text-[18px] font-medium text-ink-muted max-w-md leading-relaxed">
               {pickLang(assistant.language, {
                 en: 'Say "Read this" to read notes, medicine packs, food labels, or bills aloud.',
                 hi: 'नोट, दवा की पट्टी, खाने के पैकेट या बिल सुनने के लिए "पढ़ो" कहें।',
@@ -1853,19 +1889,19 @@ export default function App() {
 
           {(effectiveKeys.isKeylessBannerVisible || isDemoMode) && (
             <section
-              className="mt-4 w-full max-w-xs bg-white border-2 border-[#000000] rounded-[10px] p-3.5 text-left shadow-xs space-y-2.5"
+              className="w-full max-w-sm bg-paper-2 border-2 border-ink/25 rounded-xl p-5 text-left shadow-sm space-y-3.5"
               aria-label="Keyless demo status"
               onClick={(e) => e.stopPropagation()}
             >
               {isDemoMode && (
                 <div
                   role="status"
-                  className="inline-block bg-[#111827] text-white text-[10px] font-bold tracking-wide uppercase px-2 py-1 rounded-[4px]"
+                  className="inline-block bg-demo text-ink border border-ink/25 text-xs font-bold tracking-wide uppercase px-2.5 py-1 rounded"
                 >
                   {DEMO_BADGE_COPY[assistant.language] || DEMO_BADGE_COPY.en}
                 </div>
               )}
-              <p className="text-xs font-semibold text-[#000000] leading-snug">
+              <p className="text-[18px] font-semibold text-ink leading-snug">
                 {pickLang(assistant.language, {
                   en: 'Live AI keys not set. Demo mode available.',
                   hi: 'लाइव एआई कुंजी सेट नहीं हैं। डेमो मोड उपलब्ध है।',
@@ -1878,9 +1914,9 @@ export default function App() {
                   e.stopPropagation();
                   enterDemoMode({ speakWelcome: true });
                 }}
-                className="w-full inline-flex items-center justify-center gap-1.5 py-2 px-3 bg-[#2F3BE0] hover:bg-[#2530c0] active:scale-[0.99] text-white text-xs font-medium rounded-[8px] transition-colors cursor-pointer"
+                className="w-full min-h-[48px] inline-flex items-center justify-center gap-2 py-3 px-4 bg-brand hover:bg-brand-hover active:scale-[0.99] text-white text-[18px] font-semibold rounded-lg transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-[3px] focus-visible:ring-brand focus-visible:ring-offset-2 focus-visible:ring-offset-paper"
               >
-                <Play className="w-3.5 h-3.5" aria-hidden="true" />
+                <Play className="w-4 h-4" aria-hidden="true" />
                 <span>
                   {pickLang(assistant.language, {
                     en: 'Try demo',
@@ -1894,7 +1930,7 @@ export default function App() {
 
           {isDeployed && (
             <div
-              className="mt-3 w-full max-w-xs space-y-2"
+              className="w-full max-w-sm space-y-2.5"
               onClick={(e) => e.stopPropagation()}
             >
               <button
@@ -1904,7 +1940,7 @@ export default function App() {
                   e.stopPropagation();
                   setShowManualKeys((prev) => !prev);
                 }}
-                className="w-full flex items-center justify-between px-3 py-2 bg-white hover:bg-gray-50 border border-line rounded-[8px] text-xs font-medium text-ink transition-colors cursor-pointer"
+                className="w-full min-h-[48px] flex items-center justify-between px-4 py-3 bg-paper-2 hover:bg-lavender border border-line rounded-lg text-[18px] font-semibold text-ink transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-[3px] focus-visible:ring-brand focus-visible:ring-offset-2 focus-visible:ring-offset-paper"
               >
                 <span>
                   {pickLang(assistant.language, {
@@ -1914,9 +1950,9 @@ export default function App() {
                   })}
                 </span>
                 {showManualKeys ? (
-                  <ChevronUp className="w-3.5 h-3.5 text-muted" aria-hidden="true" />
+                  <ChevronUp className="w-4 h-4 text-ink" aria-hidden="true" />
                 ) : (
-                  <ChevronDown className="w-3.5 h-3.5 text-muted" aria-hidden="true" />
+                  <ChevronDown className="w-4 h-4 text-ink" aria-hidden="true" />
                 )}
               </button>
               {showManualKeys && (
@@ -1930,7 +1966,11 @@ export default function App() {
           )}
 
           {errorMessage && (
-            <div className="mt-3 px-3 py-2 bg-red-50 border border-red-200 text-red-700 text-xs rounded-[8px] max-w-xs">
+            <div
+              role="alert"
+              aria-live="assertive"
+              className="px-4 py-3 bg-paper-2 border-2 border-danger text-danger text-[18px] font-semibold rounded-lg max-w-sm"
+            >
               {errorMessage}
             </div>
           )}
@@ -1938,8 +1978,8 @@ export default function App() {
 
         {/* Footer */}
         <footer className="text-center pb-1 shrink-0">
-          <p className="text-[11px] text-muted">
-            Built with Gnani Prisma and Timbre
+          <p className="text-[18px] text-ink-muted">
+            Hands-free voice guide
           </p>
         </footer>
       </main>
@@ -1952,32 +1992,38 @@ export default function App() {
     assistant.state === 'TRANSCRIBING' ||
     assistant.state === 'THINKING';
 
+  const previewBadgeMode: 'LIVE' | 'DEMO' | 'NO CAMERA' = isDemoMode
+    ? 'DEMO'
+    : hasRealCamera && !uploadedPhoto
+    ? 'LIVE'
+    : 'NO CAMERA';
+
   return (
     <main
       data-state={assistant.state}
-      className="w-screen h-[100dvh] bg-[#F9FAFB] text-[#000000] flex flex-col justify-between px-4 py-2.5 sm:py-3 select-none overflow-y-auto overflow-x-hidden touch-manipulation"
+      className="w-screen h-[100dvh] bg-paper text-ink text-[18px] flex flex-col justify-between px-4 py-2.5 sm:px-6 sm:py-3 gap-1.5 select-none overflow-y-auto overflow-x-hidden touch-manipulation"
       onClick={handleScreenTap}
       role="application"
       aria-label="Nayan active camera screen. Tap anywhere to talk, double-tap for quiet mode."
     >
       {/* 1. Header row */}
-      <header className="flex flex-wrap items-center justify-between shrink-0 min-h-9 px-1 gap-x-2 gap-y-1.5">
-        <div className="flex flex-wrap items-center gap-1.5 sm:gap-2 min-w-0">
-          <span className="font-serif-heading text-xl sm:text-2xl tracking-tight text-ink font-normal shrink-0">
+      <header className="flex flex-wrap items-center justify-between shrink-0 min-h-[48px] gap-x-3 gap-y-2">
+        <div className="flex flex-wrap items-center gap-2.5 min-w-0">
+          <span className="font-serif-heading text-2xl sm:text-3xl tracking-tight text-ink font-semibold whitespace-nowrap shrink-0">
             Nayan
           </span>
           {isDemoMode && (
             <span
               role="status"
               data-testid="demo-mode-badge"
-              className="inline-flex items-center px-2 py-0.5 bg-[#111827] text-white text-[10px] font-bold tracking-wide uppercase rounded-[4px] shrink-0"
+              className="inline-flex items-center px-2.5 py-1 bg-demo text-ink border border-ink/25 text-xs font-bold tracking-wide uppercase rounded shrink-0"
             >
               {DEMO_BADGE_COPY[assistant.language] || DEMO_BADGE_COPY.en}
             </span>
           )}
         </div>
 
-        <div className="flex items-center gap-1.5 shrink-0">
+        <div className="flex items-center gap-2 shrink-0">
           <button
             type="button"
             onClick={(e) => {
@@ -1986,13 +2032,13 @@ export default function App() {
             }}
             aria-expanded={showDiagnostics}
             aria-label="Toggle API diagnostics"
-            className={`inline-flex items-center gap-1 text-xs px-2 py-1 border rounded-[8px] font-medium transition-colors cursor-pointer ${
+            className={`min-h-[48px] min-w-[48px] inline-flex items-center justify-center gap-1.5 text-[18px] px-3.5 py-2 border rounded-lg font-semibold transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-[3px] focus-visible:ring-brand focus-visible:ring-offset-2 focus-visible:ring-offset-paper ${
               showDiagnostics
-                ? 'bg-[#2F3BE0] text-white border-[#2F3BE0]'
-                : 'bg-white text-ink border-line hover:bg-gray-50'
+                ? 'bg-brand text-white border-brand hover:bg-brand-hover'
+                : 'bg-paper-2 text-ink border-line hover:bg-lavender'
             }`}
           >
-            <Activity className="w-3.5 h-3.5" aria-hidden="true" />
+            <Activity className="w-4 h-4" aria-hidden="true" />
             <span>API</span>
           </button>
           {renderLanguageSelector()}
@@ -2001,11 +2047,13 @@ export default function App() {
 
       {(activeKeylessBanner || offerDemoMode) && (
         <section
-          className="mx-auto mb-1 w-full max-w-md bg-white border-2 border-[#000000] rounded-[8px] px-3 py-2 flex items-center justify-between gap-2 shrink-0"
+          className="mx-auto w-full max-w-xl bg-paper-2 border-2 border-ink/25 rounded-xl px-4 py-3 flex flex-wrap sm:flex-nowrap items-center justify-between gap-3 shrink-0"
           aria-label="Fallback demo offer"
+          role="status"
+          aria-live="polite"
           onClick={(e) => e.stopPropagation()}
         >
-          <p className="text-xs font-semibold text-[#000000] leading-snug">
+          <p className="text-[18px] font-semibold text-ink leading-snug">
             {isOffline
               ? getOfflineNotice(assistant.language)
               : offerDemoMode
@@ -2020,7 +2068,7 @@ export default function App() {
                   mr: 'लाइव्ह एआय की सेट केलेल्या नाहीत. डेमो मोड उपलब्ध आहे.',
                 })}
           </p>
-          <div className="flex items-center gap-1.5 shrink-0">
+          <div className="flex items-center gap-2 shrink-0">
             {!isDemoMode && (
               <button
                 type="button"
@@ -2028,7 +2076,7 @@ export default function App() {
                   e.stopPropagation();
                   enterDemoMode({ speakWelcome: true });
                 }}
-                className="text-[11px] font-medium px-2.5 py-1 bg-[#2F3BE0] text-white rounded-[6px] hover:bg-[#2530c0] cursor-pointer"
+                className="min-h-[48px] inline-flex items-center justify-center text-[18px] font-semibold px-4 py-2 bg-brand text-white rounded-lg hover:bg-brand-hover cursor-pointer focus-visible:outline-none focus-visible:ring-[3px] focus-visible:ring-brand focus-visible:ring-offset-2 focus-visible:ring-offset-paper"
               >
                 {pickLang(assistant.language, {
                   en: 'Try Demo Mode',
@@ -2044,7 +2092,7 @@ export default function App() {
                 setActiveKeylessBanner(false);
                 setOfferDemoMode(false);
               }}
-              className="text-[11px] font-medium px-2 py-1 border border-line rounded-[6px] bg-gray-50 hover:bg-gray-100 text-ink cursor-pointer"
+              className="min-h-[48px] inline-flex items-center justify-center text-[18px] font-semibold px-4 py-2 border border-ink rounded-lg bg-paper hover:bg-lavender text-ink cursor-pointer focus-visible:outline-none focus-visible:ring-[3px] focus-visible:ring-brand focus-visible:ring-offset-2 focus-visible:ring-offset-paper"
             >
               {pickLang(assistant.language, {
                 en: 'Dismiss',
@@ -2057,23 +2105,26 @@ export default function App() {
       )}
 
       {errorMessage && (
-        <div
-          className="mx-auto mb-1 px-3 py-1.5 bg-red-50 border border-red-200 text-red-700 text-xs rounded-[8px] max-w-md text-center shrink-0"
+        <button
+          type="button"
+          role="alert"
+          aria-live="assertive"
           onClick={(e) => {
             e.stopPropagation();
             setErrorMessage(null);
           }}
+          className="mx-auto min-h-[48px] px-4 py-2.5 bg-paper-2 border-2 border-danger text-danger text-[18px] font-semibold rounded-xl max-w-xl text-center shrink-0 cursor-pointer focus-visible:outline-none focus-visible:ring-[3px] focus-visible:ring-brand focus-visible:ring-offset-2 focus-visible:ring-offset-paper"
         >
           {errorMessage}
-        </div>
+        </button>
       )}
 
       {showDiagnostics && (
         <div
-          className="fixed inset-x-0 top-12 z-30 flex justify-center px-4 max-h-[80dvh] overflow-y-auto"
+          className="fixed inset-x-0 top-16 z-30 flex justify-center px-4 max-h-[80dvh] overflow-y-auto"
           onClick={(e) => e.stopPropagation()}
         >
-          <div className="w-full max-w-xs space-y-2.5 shadow-lg rounded-[10px]">
+          <div className="w-full max-w-sm space-y-3 shadow-lg rounded-xl">
             {isDeployed && (
               <ManualApiKeysBox
                 compact
@@ -2095,19 +2146,19 @@ export default function App() {
       )}
 
       {/* 2. Camera / Sample Preview Card */}
-      <div className="w-full flex-1 min-h-[160px] flex items-center justify-center my-1">
-        <div className="relative w-full max-w-[400px] sm:max-w-[580px] md:max-w-[760px] h-full min-h-[160px] max-h-[34dvh] sm:max-h-[42dvh] bg-black rounded-[10px] border border-line overflow-hidden flex items-center justify-center shadow-xs">
+      <div className="w-full flex-1 min-h-[150px] flex items-center justify-center">
+        <div className="relative w-full max-w-[440px] sm:max-w-[600px] md:max-w-[780px] h-full min-h-[150px] max-h-[26dvh] sm:max-h-[27dvh] bg-paper-2 rounded-xl border-2 border-ink/20 overflow-hidden flex items-center justify-center shadow-xs">
           {uploadedPhoto ? (
             <img
               src={uploadedPhoto.previewUrl}
               alt={uploadedPhoto.fileName}
-              className="w-full h-full object-contain bg-[#F3F4F6]"
+              className="w-full h-full object-contain bg-paper-2 pb-14 sm:pb-0"
             />
           ) : isDemoMode && activeDemoSample ? (
             <img
               src={activeDemoSample.image}
               alt={activeDemoSample.title[assistant.language] || activeDemoSample.title.en}
-              className="w-full h-full object-contain bg-[#F3F4F6]"
+              className="w-full h-full object-contain bg-paper-2 pb-14 sm:pb-0"
             />
           ) : (
             <video
@@ -2131,30 +2182,24 @@ export default function App() {
             />
           )}
 
-          {/* Top-left preview status indicator */}
-          <div className="absolute top-3 left-3 flex items-center gap-1.5 bg-black/70 px-2.5 py-1 rounded-[4px]">
-            <span
-              className={`w-1.5 h-1.5 rounded-full ${
-                isDemoMode || uploadedPhoto || cameraUnavailableReason
-                  ? 'bg-amber-400'
-                  : 'bg-emerald-400 animate-pulse'
-              }`}
-            />
-            <span className="text-[10px] font-medium text-white tracking-wider uppercase">
-              {uploadedPhoto
-                ? pickLang(assistant.language, { en: 'UPLOADED', hi: 'फोटो', mr: 'फोटो' })
-                : isDemoMode
-                ? pickLang(assistant.language, { en: 'DEMO SAMPLE', hi: 'डेमो नमूना', mr: 'डेमो नमुना' })
-                : cameraUnavailableReason
-                ? pickLang(assistant.language, { en: 'NO CAMERA', hi: 'कैमरा नहीं', mr: 'कॅमेरा नाही' })
-                : 'LIVE'}
-            </span>
+          {/* Top-left preview status indicator: LIVE only when a real camera stream is active */}
+          <div
+            data-testid="preview-status-badge"
+            className={`absolute top-3 left-3 inline-flex items-center px-2.5 py-1 rounded text-xs font-bold tracking-wider uppercase ${
+              previewBadgeMode === 'LIVE'
+                ? 'bg-forest text-white'
+                : previewBadgeMode === 'DEMO'
+                ? 'bg-demo text-ink border border-ink/25'
+                : 'bg-paper text-ink border border-ink/30'
+            }`}
+          >
+            {previewBadgeMode}
           </div>
 
-          {/* Photo upload trigger shown when camera is unavailable, in Demo Mode, or manually inspecting a photo */}
-          {(cameraUnavailableReason !== null || isDemoMode || uploadedPhoto !== null) && (
+          {/* Photo upload trigger shown when camera is unavailable, in Demo Mode, or inspecting a photo */}
+          {(!hasRealCamera || isDemoMode || uploadedPhoto !== null) && (
             <div
-              className="absolute bottom-3 right-3 flex items-center gap-1.5"
+              className="absolute bottom-3 right-3 flex items-center gap-2"
               onClick={(e) => e.stopPropagation()}
             >
               <input
@@ -2172,9 +2217,9 @@ export default function App() {
                   e.stopPropagation();
                   photoUploadInputRef.current?.click();
                 }}
-                className="inline-flex items-center gap-1.5 px-2.5 py-1.5 bg-white text-[#000000] border border-[#000000] rounded-[6px] text-[11px] font-semibold shadow-xs hover:bg-gray-100 cursor-pointer"
+                className="min-h-[48px] inline-flex items-center gap-2 px-4 py-2 bg-paper hover:bg-lavender text-ink border-2 border-ink rounded-lg text-[18px] font-semibold shadow-xs cursor-pointer focus-visible:outline-none focus-visible:ring-[3px] focus-visible:ring-brand focus-visible:ring-offset-2 focus-visible:ring-offset-paper"
               >
-                <Upload className="w-3.5 h-3.5" aria-hidden="true" />
+                <Upload className="w-4 h-4" aria-hidden="true" />
                 <span>
                   {pickLang(assistant.language, {
                     en: 'Upload a photo',
@@ -2188,15 +2233,33 @@ export default function App() {
         </div>
       </div>
 
-      {/* 3. Caption block: serif heading + live/muted user transcript */}
+      {/* 3. Caption block: display heading + transcript + read status */}
       <div
-        className="w-full px-2 py-1 text-center shrink-0 min-h-[54px] flex flex-col items-center justify-center gap-1"
+        className={`w-full max-w-3xl mx-auto px-4 py-2 text-center shrink-0 min-h-[56px] flex flex-col items-center justify-center gap-1 rounded-xl transition-colors ${
+          readBannerTone === 'valid'
+            ? 'bg-paper-2 border-2 border-forest'
+            : readBannerTone === 'expired'
+            ? 'bg-paper-2 border-2 border-danger'
+            : ''
+        }`}
+        role="status"
         aria-live="polite"
+        aria-atomic="true"
       >
+        {readBannerTone === 'valid' && (
+          <span className="inline-flex items-center px-2.5 py-0.5 bg-forest text-white text-xs font-bold tracking-wider uppercase rounded">
+            VALID
+          </span>
+        )}
+        {readBannerTone === 'expired' && (
+          <span className="inline-flex items-center px-2.5 py-0.5 bg-danger text-white text-xs font-bold tracking-wider uppercase rounded">
+            EXPIRED
+          </span>
+        )}
         <p
           data-testid="assistant-caption"
-          className={`font-serif-heading text-[18px] sm:text-[22px] font-normal text-ink leading-snug line-clamp-3 max-w-xl transition-opacity duration-200 ${
-            isTurnPending ? 'opacity-45' : 'opacity-100'
+          className={`font-serif-heading text-[20px] sm:text-[23px] font-medium leading-snug max-w-2xl transition-colors duration-200 ${
+            isTurnPending ? 'text-ink-muted' : 'text-ink'
           }`}
         >
           {assistant.lastSpokenText ||
@@ -2207,7 +2270,7 @@ export default function App() {
             })}
         </p>
         {(interimTranscript || assistant.lastTranscript) && (
-          <p className="text-xs text-muted font-sans line-clamp-1 max-w-md transition-opacity duration-150">
+          <p className="text-[18px] text-ink-muted font-sans line-clamp-1 max-w-xl">
             You: {interimTranscript || assistant.lastTranscript}
           </p>
         )}
@@ -2218,10 +2281,10 @@ export default function App() {
         demoSamples.length > 0 && (
           <section
             aria-label="Demo samples"
-            className="w-full max-w-2xl mx-auto px-1 py-1 shrink-0"
+            className="w-full max-w-5xl mx-auto px-1 py-0.5 shrink-0"
             onClick={(e) => e.stopPropagation()}
           >
-            <div className="flex items-stretch gap-2 overflow-x-auto pb-1">
+            <div className="flex items-stretch gap-2 overflow-x-auto pb-1 sm:grid sm:grid-cols-5 sm:overflow-visible sm:pb-0">
               {demoSamples.map((sample) => {
                 const isSelected = activeDemoSample?.id === sample.id && !uploadedPhoto;
                 const title = sample.title[assistant.language] || sample.title.en;
@@ -2234,18 +2297,18 @@ export default function App() {
                       e.stopPropagation();
                       runDemoSample(sample);
                     }}
-                    className={`flex flex-col items-start min-w-[116px] max-w-[140px] p-1.5 rounded-[8px] border text-left transition-colors cursor-pointer shrink-0 ${
+                    className={`min-h-[48px] flex flex-col items-start min-w-[144px] sm:min-w-0 p-2 rounded-xl border text-left transition-colors cursor-pointer shrink-0 focus-visible:outline-none focus-visible:ring-[3px] focus-visible:ring-brand focus-visible:ring-offset-2 focus-visible:ring-offset-paper ${
                       isSelected
-                        ? 'bg-[#EEF2FF] border-2 border-[#2F3BE0]'
-                        : 'bg-white border-line hover:border-[#000000]'
+                        ? 'bg-lavender border-2 border-brand text-ink'
+                        : 'bg-paper-2 border-line hover:border-brand text-ink'
                     }`}
                   >
                     <img
                       src={sample.image}
                       alt={title}
-                      className="w-full h-12 object-cover rounded-[4px] bg-[#F3F4F6] mb-1"
+                      className="w-full h-10 object-cover rounded bg-paper mb-1"
                     />
-                    <span className="text-[11px] font-semibold text-[#000000] leading-tight line-clamp-2">
+                    <span className="text-[18px] font-semibold text-ink leading-tight line-clamp-2">
                       {title}
                     </span>
                   </button>
@@ -2255,23 +2318,23 @@ export default function App() {
           </section>
         )}
 
-      {/* 4. Voice Orb centered with uppercase label + Quick Actions & Suggested Chips */}
-      <div className="w-full flex flex-col items-center justify-center shrink-0 py-0.5 gap-1.5">
+      {/* 4. Voice Orb + Chips + Quick Actions */}
+      <div className="w-full flex flex-col items-center justify-center shrink-0 py-0.5 gap-2">
         <Orb state={assistant.state} orbRef={orbRef} />
 
-        {/* Tappable suggested-question chips & browser SpeechRecognition fallback when mic/STT unavailable or in Demo Mode */}
+        {/* Tappable suggested-question chips & browser SpeechRecognition fallback */}
         {(micUnavailableReason !== null || isDemoMode || cameraUnavailableReason !== null) && (
           <div
-            className="w-full max-w-md flex flex-wrap items-center justify-center gap-1.5 px-1"
+            className="w-full max-w-4xl flex flex-wrap items-center justify-center gap-2.5 px-1"
             onClick={(e) => e.stopPropagation()}
           >
             {hasBrowserSpeechRecognition() && !isOffline && (
               <button
                 type="button"
                 onClick={triggerFallbackSpeechRecognition}
-                className="inline-flex items-center gap-1 text-[11px] font-medium px-2.5 py-1 bg-white border border-[#000000] text-[#000000] rounded-[6px] hover:bg-gray-100 cursor-pointer"
+                className="min-h-[48px] inline-flex items-center gap-2 text-[18px] font-semibold px-4 py-2 bg-paper-2 border-2 border-ink text-ink rounded-lg hover:bg-lavender cursor-pointer focus-visible:outline-none focus-visible:ring-[3px] focus-visible:ring-brand focus-visible:ring-offset-2 focus-visible:ring-offset-paper"
               >
-                <Mic className="w-3 h-3" aria-hidden="true" />
+                <Mic className="w-4 h-4" aria-hidden="true" />
                 <span>
                   {pickLang(assistant.language, {
                     en: 'Speak now',
@@ -2289,7 +2352,7 @@ export default function App() {
                   e.stopPropagation();
                   askDirectQuestion(chip.prompt);
                 }}
-                className="text-[11px] font-medium px-2.5 py-1 bg-white border border-line text-[#000000] rounded-[6px] hover:border-[#000000] hover:bg-gray-50 cursor-pointer"
+                className="min-h-[48px] inline-flex items-center text-[18px] font-medium px-4 py-2 bg-lavender border border-brand/35 text-ink rounded-lg hover:border-brand hover:bg-paper-2 cursor-pointer transition-colors focus-visible:outline-none focus-visible:ring-[3px] focus-visible:ring-brand focus-visible:ring-offset-2 focus-visible:ring-offset-paper"
               >
                 {chip.label}
               </button>
@@ -2299,37 +2362,69 @@ export default function App() {
 
         {/* Quick Question / Actions Bar */}
         <div
-          className="w-full max-w-xs sm:max-w-sm flex flex-col items-center gap-1.5 px-1"
+          className="w-full max-w-2xl flex flex-col items-center gap-2.5 px-1"
           onClick={(e) => e.stopPropagation()}
         >
-          <button
-            type="button"
-            onClick={(e) => {
-              e.stopPropagation();
-              const prompt = pickLang(assistant.language, {
+          <div className="w-full grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <button
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation();
+                const prompt = pickLang(assistant.language, {
+                  en: "Tell me what's in front of me",
+                  hi: 'मेरे सामने क्या है बताइए',
+                  mr: 'माझ्या समोर काय आहे सांगा',
+                });
+                askDirectQuestion(prompt);
+              }}
+              disabled={assistant.state === 'THINKING'}
+              className="w-full min-h-[48px] flex items-center justify-center gap-2 py-3 px-4 bg-brand hover:bg-brand-hover active:scale-[0.98] text-white text-[18px] font-semibold rounded-lg transition-all shadow-xs cursor-pointer disabled:opacity-50 focus-visible:outline-none focus-visible:ring-[3px] focus-visible:ring-brand focus-visible:ring-offset-2 focus-visible:ring-offset-paper"
+              aria-label={pickLang(assistant.language, {
                 en: "Tell me what's in front of me",
                 hi: 'मेरे सामने क्या है बताइए',
                 mr: 'माझ्या समोर काय आहे सांगा',
-              });
-              askDirectQuestion(prompt);
-            }}
-            disabled={assistant.state === 'THINKING'}
-            className="w-full flex items-center justify-center gap-2 py-2 px-3 bg-[#2F3BE0] hover:bg-[#2530c0] active:scale-[0.98] text-white text-xs sm:text-sm font-medium rounded-[8px] transition-all shadow-xs cursor-pointer disabled:opacity-50"
-            aria-label={pickLang(assistant.language, {
-              en: "Tell me what's in front of me",
-              hi: 'मेरे सामने क्या है बताइए',
-              mr: 'माझ्या समोर काय आहे सांगा',
-            })}
-          >
-            <Eye className="w-4 h-4" />
-            <span>
-              {pickLang(assistant.language, {
-                en: "Tell me what's in front of me",
-                hi: 'सामने क्या है बताइए',
-                mr: 'माझ्या समोर काय आहे सांगा',
               })}
-            </span>
-          </button>
+            >
+              <Eye className="w-5 h-5 shrink-0" aria-hidden="true" />
+              <span>
+                {pickLang(assistant.language, {
+                  en: "Tell me what's in front of me",
+                  hi: 'सामने क्या है बताइए',
+                  mr: 'माझ्या समोर काय आहे सांगा',
+                })}
+              </span>
+            </button>
+
+            <button
+              type="button"
+              data-testid="read-this-button"
+              onClick={(e) => {
+                e.stopPropagation();
+                const prompt = pickLang(assistant.language, {
+                  en: 'Read this',
+                  hi: 'यह पढ़ो',
+                  mr: 'वाचून दाखवा',
+                });
+                askDirectQuestion(prompt);
+              }}
+              disabled={assistant.state === 'THINKING'}
+              className="w-full min-h-[48px] flex items-center justify-center gap-2 py-3 px-4 bg-lavender hover:bg-paper-2 active:scale-[0.98] text-ink border-2 border-brand text-[18px] font-semibold rounded-lg transition-all shadow-xs cursor-pointer disabled:opacity-50 focus-visible:outline-none focus-visible:ring-[3px] focus-visible:ring-brand focus-visible:ring-offset-2 focus-visible:ring-offset-paper"
+              aria-label={pickLang(assistant.language, {
+                en: 'Read this',
+                hi: 'यह पढ़ो',
+                mr: 'वाचून दाखवा',
+              })}
+            >
+              <BookOpen className="w-5 h-5 shrink-0 text-brand" aria-hidden="true" />
+              <span>
+                {pickLang(assistant.language, {
+                  en: 'Read this',
+                  hi: 'यह पढ़ो',
+                  mr: 'वाचून दाखवा',
+                })}
+              </span>
+            </button>
+          </div>
 
           {/* Accessible typed question query input */}
           <form
@@ -2340,7 +2435,7 @@ export default function App() {
                 setCustomQuestion('');
               }
             }}
-            className="w-full flex items-center gap-1.5"
+            className="w-full flex items-center gap-2"
           >
             <input
               type="text"
@@ -2351,32 +2446,34 @@ export default function App() {
                 hi: 'या सवाल टाइप कीजिए...',
                 mr: 'किंवा प्रश्न टाइप करा...',
               })}
-              className="flex-1 text-xs px-2.5 py-1.5 bg-white border border-line rounded-[8px] text-ink focus:outline-none focus:border-[#2F3BE0] placeholder:text-gray-400"
+              className="flex-1 min-h-[48px] text-[18px] px-4 py-2 bg-paper-2 border border-line rounded-lg text-ink focus:outline-none focus:border-brand focus:bg-paper placeholder:text-ink-muted focus-visible:ring-[3px] focus-visible:ring-brand focus-visible:ring-offset-2 focus-visible:ring-offset-paper"
               aria-label="Type a question for Nayan"
             />
             <button
               type="submit"
               disabled={!customQuestion.trim() || assistant.state === 'THINKING'}
-              className="p-1.5 bg-gray-100 hover:bg-gray-200 active:bg-gray-300 border border-line rounded-[8px] text-ink disabled:opacity-40 transition-colors cursor-pointer"
+              className="min-h-[48px] min-w-[48px] inline-flex items-center justify-center p-3 bg-paper-2 hover:bg-lavender border border-line rounded-lg text-ink disabled:opacity-40 transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-[3px] focus-visible:ring-brand focus-visible:ring-offset-2 focus-visible:ring-offset-paper"
               aria-label="Send question"
             >
-              <Send className="w-3.5 h-3.5" />
+              <Send className="w-5 h-5" aria-hidden="true" />
             </button>
           </form>
         </div>
       </div>
 
-      {/* 5. Footer: Built with Gnani Prisma and Timbre + square-cornered Quiet mode button */}
-      <footer className="w-full flex items-center justify-between shrink-0 pt-1.5 border-t border-line">
-        <span className="text-[10px] text-muted tracking-tight">
-          Built with Gnani Prisma and Timbre
+      {/* 5. Footer */}
+      <footer className="w-full flex items-center justify-between shrink-0 pt-2 border-t border-line gap-3">
+        <span className="text-[18px] text-ink-muted tracking-tight">
+          Hands-free voice guide
         </span>
 
         <button
           type="button"
           onClick={toggleQuietMode}
-          className={`text-xs px-3 py-1.5 rounded-none font-medium border border-line transition-colors cursor-pointer ${
-            assistant.isQuiet ? 'bg-[#2F3BE0] text-white' : 'bg-cream text-ink'
+          className={`min-h-[48px] inline-flex items-center text-[18px] px-4 py-2 rounded-lg font-semibold border border-line transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-[3px] focus-visible:ring-brand focus-visible:ring-offset-2 focus-visible:ring-offset-paper ${
+            assistant.isQuiet
+              ? 'bg-brand text-white border-brand hover:bg-brand-hover'
+              : 'bg-paper-2 text-ink hover:bg-lavender'
           }`}
           aria-label={assistant.isQuiet ? 'Turn quiet mode off' : 'Turn quiet mode on'}
         >
