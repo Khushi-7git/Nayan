@@ -2001,7 +2001,7 @@ export default function App() {
   return (
     <main
       data-state={assistant.state}
-      className="w-screen h-[100dvh] bg-paper text-ink text-[18px] flex flex-col justify-between px-4 py-2.5 sm:px-6 sm:py-3 gap-1.5 select-none overflow-y-auto overflow-x-hidden touch-manipulation"
+      className="w-screen h-[100dvh] bg-paper text-ink text-[18px] flex flex-col justify-between px-4 py-1.5 sm:px-6 sm:py-2 gap-1 select-none overflow-y-auto overflow-x-hidden touch-manipulation"
       onClick={handleScreenTap}
       role="application"
       aria-label="Nayan active camera screen. Tap anywhere to talk, double-tap for quiet mode."
@@ -2146,8 +2146,8 @@ export default function App() {
       )}
 
       {/* 2. Camera / Sample Preview Card */}
-      <div className="w-full flex-1 min-h-[150px] flex items-center justify-center">
-        <div className="relative w-full max-w-[440px] sm:max-w-[600px] md:max-w-[780px] h-full min-h-[150px] max-h-[26dvh] sm:max-h-[27dvh] bg-paper-2 rounded-xl border-2 border-ink/20 overflow-hidden flex items-center justify-center shadow-xs">
+      <div className="w-full flex-1 min-h-[195px] sm:min-h-[260px] flex items-center justify-center">
+        <div className="relative w-full max-w-[460px] sm:max-w-[680px] md:max-w-[860px] h-full min-h-[195px] sm:min-h-[260px] max-h-[32dvh] sm:max-h-[34dvh] bg-paper-2 rounded-xl border-2 border-ink/20 overflow-hidden flex items-center justify-center shadow-xs">
           {uploadedPhoto ? (
             <img
               src={uploadedPhoto.previewUrl}
@@ -2235,7 +2235,7 @@ export default function App() {
 
       {/* 3. Caption block: display heading + transcript + read status */}
       <div
-        className={`w-full max-w-3xl mx-auto px-4 py-2 text-center shrink-0 min-h-[56px] flex flex-col items-center justify-center gap-1 rounded-xl transition-colors ${
+        className={`w-full max-w-3xl mx-auto px-4 py-1 sm:py-1.5 text-center shrink-0 min-h-[44px] flex flex-col items-center justify-center gap-1 rounded-xl transition-colors ${
           readBannerTone === 'valid'
             ? 'bg-paper-2 border-2 border-forest'
             : readBannerTone === 'expired'
@@ -2297,7 +2297,7 @@ export default function App() {
                       e.stopPropagation();
                       runDemoSample(sample);
                     }}
-                    className={`min-h-[48px] flex flex-col items-start min-w-[144px] sm:min-w-0 p-2 rounded-xl border text-left transition-colors cursor-pointer shrink-0 focus-visible:outline-none focus-visible:ring-[3px] focus-visible:ring-brand focus-visible:ring-offset-2 focus-visible:ring-offset-paper ${
+                    className={`min-h-[48px] flex flex-col items-start min-w-[144px] sm:min-w-0 px-2 py-1 rounded-xl border text-left transition-colors cursor-pointer shrink-0 focus-visible:outline-none focus-visible:ring-[3px] focus-visible:ring-brand focus-visible:ring-offset-2 focus-visible:ring-offset-paper ${
                       isSelected
                         ? 'bg-lavender border-2 border-brand text-ink'
                         : 'bg-paper-2 border-line hover:border-brand text-ink'
@@ -2306,7 +2306,7 @@ export default function App() {
                     <img
                       src={sample.image}
                       alt={title}
-                      className="w-full h-10 object-cover rounded bg-paper mb-1"
+                      className="w-full h-7 object-cover rounded bg-paper mb-1"
                     />
                     <span className="text-[18px] font-semibold text-ink leading-tight line-clamp-2">
                       {title}
@@ -2319,13 +2319,13 @@ export default function App() {
         )}
 
       {/* 4. Voice Orb + Chips + Quick Actions */}
-      <div className="w-full flex flex-col items-center justify-center shrink-0 py-0.5 gap-2">
+      <div className="w-full flex flex-col items-center justify-center shrink-0 py-0 gap-1.5">
         <Orb state={assistant.state} orbRef={orbRef} />
 
         {/* Tappable suggested-question chips & browser SpeechRecognition fallback */}
         {(micUnavailableReason !== null || isDemoMode || cameraUnavailableReason !== null) && (
           <div
-            className="w-full max-w-4xl flex flex-wrap items-center justify-center gap-2.5 px-1"
+            className="w-full max-w-4xl flex flex-wrap items-center justify-center gap-2 px-1"
             onClick={(e) => e.stopPropagation()}
           >
             {hasBrowserSpeechRecognition() && !isOffline && (
@@ -2362,7 +2362,7 @@ export default function App() {
 
         {/* Quick Question / Actions Bar */}
         <div
-          className="w-full max-w-2xl flex flex-col items-center gap-2.5 px-1"
+          className="w-full max-w-2xl flex flex-col items-center gap-2 px-1"
           onClick={(e) => e.stopPropagation()}
         >
           <div className="w-full grid grid-cols-1 sm:grid-cols-2 gap-3">
@@ -2462,7 +2462,7 @@ export default function App() {
       </div>
 
       {/* 5. Footer */}
-      <footer className="w-full flex items-center justify-between shrink-0 pt-2 border-t border-line gap-3">
+      <footer className="w-full flex items-center justify-between shrink-0 pt-1 border-t border-line gap-3">
         <span className="text-[18px] text-ink-muted tracking-tight">
           Hands-free voice guide
         </span>
