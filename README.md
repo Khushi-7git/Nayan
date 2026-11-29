@@ -19,7 +19,7 @@ A hands-free, voice-first camera assistant for blind and low-vision people in In
 [Quick start](#quick-start-no-keys-needed) · [Try it in 60 seconds](#try-it-in-60-seconds) · [How it works](#how-it-works) · [Fallbacks](#fallbacks-when-things-fail) · [Dependencies](#what-it-depends-on)
 
 <!-- TODO: add links -->
-**Demo video:** `<YouTube link>`  ·  **Live app (optional):** `https://nayan-mu.vercel.app>`
+**Demo video:** `https://youtube.com/shorts/fxd28rrLzUA?feature=share`  ·  **Live app (optional):** `<https://nayan-mu.vercel.app>`
 
 </div>
 
