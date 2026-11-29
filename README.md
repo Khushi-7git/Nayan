@@ -242,7 +242,7 @@ npm start       # Production Express server (dist/ + /api/*)
 
 ## Credits
 
-Built by **[Kshitij Patil](https://github.com/Kshitijpatil50)** and Khushi Kumari.
+Built by Khushi Kumari and Jagmeet Singh .
 
 Voice by **Gnani.ai** (Prisma v3.0 and Timbre v3.0). Vision and reasoning by **Google Gemini**.
 
